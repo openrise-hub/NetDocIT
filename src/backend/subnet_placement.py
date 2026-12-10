@@ -1,61 +1,72 @@
+"""Score which known subnet an asset belongs to; ambiguous unless one subnet clearly wins."""
+
 from __future__ import annotations
 
 from ipaddress import ip_address, ip_network
 from typing import Any
 
+_CONTAINMENT_SCORE = 0.7
+_ROUTE_SCORE = 0.2
+_INTERFACE_SCORE = 0.1
+_MIN_CERTAIN_SCORE = 0.5
+# A winner must beat the runner-up by more than one route bonus (float tolerance included).
+_MIN_CERTAIN_MARGIN = 0.200001
 
-def resolve_subnet_placement(asset: dict[str, Any], subnets: list[dict[str, Any]], context: dict[str, Any]) -> dict[str, Any]:
-    asset_ip = asset.get('ip')
-    candidates: list[dict[str, Any]] = []
 
-    for subnet in subnets:
-        cidr = subnet.get('cidr')
-        if not cidr:
-            continue
+def _contains(asset_ip: str | None, cidr: str) -> bool:
+    """Whether the asset IP is inside ``cidr``; raises ``ValueError`` for an invalid CIDR/IP."""
+    return asset_ip is not None and ip_address(asset_ip) in ip_network(cidr, strict=False)
 
-        score = 0.0
-        rationale: list[str] = []
 
-        try:
-            if asset_ip and ip_address(asset_ip) in ip_network(cidr, strict=False):
-                score += 0.7
-                rationale.append('ip_containment')
-        except ValueError:
-            continue
+def _has_route(cidr: str, routes: list[dict[str, Any]]) -> bool:
+    return any(
+        r.get("network") and r.get("prefix_len") and cidr == f"{r['network']}/{r['prefix_len']}"
+        for r in routes
+    )
 
-        for route in context.get('routes', []):
-            network = route.get('network')
-            prefix_len = route.get('prefix_len')
-            if network and prefix_len and cidr == f'{network}/{prefix_len}':
-                score += 0.2
-                rationale.append('route_affinity')
-                break
 
-        for iface in context.get('interfaces', []):
-            if iface.get('ipv4') and asset_ip and iface.get('ipv4') == asset_ip:
-                score += 0.1
-                rationale.append('interface_affinity')
-                break
+def _score_subnet(
+    asset_ip: str | None, cidr: str, context: dict[str, Any]
+) -> dict[str, Any] | None:
+    try:
+        contained = _contains(asset_ip, cidr)
+    except ValueError:
+        return None
+    signals = [
+        (contained, _CONTAINMENT_SCORE, "ip_containment"),
+        (_has_route(cidr, context.get("routes", [])), _ROUTE_SCORE, "route_affinity"),
+        (
+            bool(asset_ip)
+            and any(i.get("ipv4") == asset_ip for i in context.get("interfaces", [])),
+            _INTERFACE_SCORE,
+            "interface_affinity",
+        ),
+    ]
+    hits = [(weight, name) for matched, weight, name in signals if matched]
+    score = 0.0
+    for weight, _name in hits:
+        score += weight
+    return {
+        "subnet_cidr": cidr,
+        "score": round(score, 3),
+        "rationale": ",".join(name for _weight, name in hits) or "low_signal",
+    }
 
-        candidates.append(
-            {
-                'subnet_cidr': cidr,
-                'score': round(score, 3),
-                'rationale': ','.join(rationale) if rationale else 'low_signal',
-            }
-        )
 
-    candidates.sort(key=lambda item: (-item['score'], item['subnet_cidr']))
-
+def resolve_subnet_placement(
+    asset: dict[str, Any], subnets: list[dict[str, Any]], context: dict[str, Any]
+) -> dict[str, Any]:
+    asset_ip = asset.get("ip")
+    scored = (_score_subnet(asset_ip, s["cidr"], context) for s in subnets if s.get("cidr"))
+    candidates = sorted(
+        (c for c in scored if c is not None), key=lambda c: (-c["score"], c["subnet_cidr"])
+    )
     if not candidates:
-        return {'state': 'unplaced', 'primary': None, 'candidates': []}
+        return {"state": "unplaced", "primary": None, "candidates": []}
 
-    best_score = candidates[0]['score']
-    top_candidates = [candidate for candidate in candidates if candidate['score'] == best_score]
-
-    second_score = candidates[1]['score'] if len(candidates) > 1 else -1.0
-
-    if best_score < 0.5 or len(top_candidates) > 1 or (best_score - second_score) <= 0.200001:
-        return {'state': 'ambiguous', 'primary': None, 'candidates': candidates}
-
-    return {'state': 'certain', 'primary': candidates[0], 'candidates': candidates}
+    best = candidates[0]["score"]
+    runner_up = candidates[1]["score"] if len(candidates) > 1 else -1.0
+    tied = sum(1 for c in candidates if c["score"] == best) > 1
+    if best < _MIN_CERTAIN_SCORE or tied or best - runner_up <= _MIN_CERTAIN_MARGIN:
+        return {"state": "ambiguous", "primary": None, "candidates": candidates}
+    return {"state": "certain", "primary": candidates[0], "candidates": candidates}

@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from src.backend import database
+from src.backend import database, ingestion
 
 
 class TestTemporalStateIngestion(unittest.TestCase):
@@ -23,11 +23,18 @@ class TestTemporalStateIngestion(unittest.TestCase):
             "scan_run_id": "scan-1",
             "scan_data": [{"ip": "10.0.0.10", "mac": "AA-BB-CC-DD-EE-FF"}],
             "host_data": [{"ip": "10.0.0.10", "hostname": "srv-01", "vendor": "Contoso"}],
-            "snmp_data": [{"ip": "10.0.0.10", "sysName": "srv-01", "sysDescr": "Contoso Router", "vendor": "Contoso"}],
+            "snmp_data": [
+                {
+                    "ip": "10.0.0.10",
+                    "sysName": "srv-01",
+                    "sysDescr": "Contoso Router",
+                    "vendor": "Contoso",
+                }
+            ],
             "scan_completion_state": "completed",
         }
 
-        result = database.ingest_live_data(summary)
+        result = ingestion.ingest_live_data(summary)
 
         with database.get_db_connection() as conn:
             cursor = conn.cursor()

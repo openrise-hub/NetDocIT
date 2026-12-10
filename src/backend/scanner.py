@@ -1,221 +1,207 @@
-import subprocess
+"""Discovery script runner and the ARP-first Python ping sweep."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import ipaddress
 import json
+import logging
 import os
 import re
 import socket
-import concurrent.futures
-import ipaddress
-from typing import Iterable
+import subprocess
+from collections.abc import Iterable, Sequence
 
+from .json_types import JsonDict
+from .netaddr import is_scannable_network, is_special_address
 from .runtime_paths import resource_path
 from .transports.icmp import IcmpScanner
 
+logger = logging.getLogger(__name__)
 
-SCAN_PROFILES = {
+SCAN_PROFILES: dict[str, dict[str, int]] = {
     "safe": {"script_timeout": 180},
     "balanced": {"script_timeout": 120},
     "aggressive": {"script_timeout": 35},
 }
 
+_DEFAULT_SCRIPT_TIMEOUT_SECONDS = 60
+_MAX_SWEEP_ADDRESSES = 65536
+_MAC_HEX_DIGITS = 12
+_MAC_PATTERN = re.compile(r"[0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5}")
+_TCP_FALLBACK_PORTS = (80, 443, 445, 3389, 22)
+_TCP_FALLBACK_MAX_HOSTS = 128
+_TCP_FALLBACK_TIMEOUT_SECONDS = 0.3
+_ICMP_TIMEOUT_BOUNDS_MS = (150, 1000)
 
-def get_scan_profile(name):
+ScriptResult = JsonDict | list[object]
+
+
+def get_scan_profile(name: str | None) -> dict[str, int]:
     if name is None:
         return dict(SCAN_PROFILES["safe"])
-    profile_name = str(name).lower()
-    return dict(SCAN_PROFILES.get(profile_name, SCAN_PROFILES["balanced"]))
+    return dict(SCAN_PROFILES.get(str(name).lower(), SCAN_PROFILES["balanced"]))
 
-def run_ps_script(script_name, args=None, timeout_seconds=60):
-    # execute a script from the scripts folder and return json
-    if not isinstance(timeout_seconds, (int, float)) or timeout_seconds <= 0:
-        timeout_seconds = 60
-    # Special-case the ping sweep to provide a fast, portable ARP-first implementation
+
+def run_ps_script(
+    script_name: str, args: list[str] | None = None, timeout_seconds: float = 60
+) -> ScriptResult:
+    """Run a bundled discovery script and return its JSON output.
+
+    ``ping_sweep.ps1`` is served by the portable Python sweep instead of PowerShell.
+    Failures come back as ``{"error": ...}``; a timeout returns an empty list.
+    """
+    if timeout_seconds <= 0:
+        timeout_seconds = _DEFAULT_SCRIPT_TIMEOUT_SECONDS
     if script_name == "ping_sweep.ps1":
-        targets = args or []
-        try:
-            return _python_ping_sweep(targets, timeout_seconds)
-        except Exception as e:
-            return {"error": f"ping_sweep failure: {e}"}
+        return _guarded_ping_sweep(args or [], timeout_seconds)
 
     script_path = resource_path("src", "backend", "scripts", script_name)
-    
     if not os.path.exists(script_path):
         return {"error": f"Script not found: {script_name}"}
 
-    cmd = ["powershell.exe", "-ExecutionPolicy", "Bypass", "-File", script_path]
-    if args:
-        cmd.extend(args)
-
+    cmd = ["powershell.exe", "-ExecutionPolicy", "Bypass", "-File", str(script_path), *(args or [])]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=timeout_seconds)
-        return json.loads(result.stdout)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, check=True, timeout=timeout_seconds
+        )
     except subprocess.TimeoutExpired:
-        return [] # return empty on timeout
-    except subprocess.CalledProcessError as e:
-        return {"error": f"Script failed: {e.stderr}"}
+        return []
+    except subprocess.CalledProcessError as exc:
+        return {"error": f"Script failed: {exc.stderr}"}
+    try:
+        parsed: ScriptResult = json.loads(result.stdout)
     except json.JSONDecodeError:
         return {"error": "Script output was not valid JSON"}
+    return parsed
 
 
-_MAC_PATTERN = re.compile(r"[0-9a-fA-F]{2}[-:][0-9a-fA-F]{2}[-:][0-9a-fA-F]{2}[-:][0-9a-fA-F]{2}[-:][0-9a-fA-F]{2}[-:][0-9a-fA-F]{2}")
+def _guarded_ping_sweep(targets: list[str], timeout_seconds: float) -> ScriptResult:
+    try:
+        return list(_python_ping_sweep(targets, timeout_seconds))
+    except Exception as exc:
+        # The sweep is a script boundary: report any failure as an error payload.
+        logger.debug("ping sweep failed", exc_info=True)
+        return {"error": f"ping_sweep failure: {exc}"}
 
 
-def _normalize_mac(raw: str) -> str | None:
+def _normalize_mac(raw: object) -> str | None:
     if not raw or not isinstance(raw, str):
         return None
     hex_only = re.sub(r"[^0-9a-fA-F]", "", raw)
-    if len(hex_only) != 12:
+    if len(hex_only) != _MAC_HEX_DIGITS:
         return None
-    return ":".join(hex_only[i:i + 2] for i in range(0, 12, 2)).upper()
+    return ":".join(hex_only[i : i + 2] for i in range(0, _MAC_HEX_DIGITS, 2)).upper()
 
 
-def _build_subnet_networks(subnet_list):
-    if not subnet_list:
-        return []
+def _build_subnet_networks(subnet_list: Iterable[str] | None) -> list[ipaddress.IPv4Network]:
     networks = []
-    for subnet in subnet_list:
+    for subnet in subnet_list or []:
         try:
             network = ipaddress.IPv4Network(subnet, strict=False)
-        except Exception:
+        except ValueError:
             continue
-        if network.prefixlen <= 0 or network.prefixlen >= 32:
-            continue
-        if network.is_loopback or network.is_multicast or network.is_unspecified or network.is_reserved or network.is_link_local:
-            continue
-        networks.append(network)
+        if is_scannable_network(network):
+            networks.append(network)
     return networks
 
 
-def _parse_arp_table(subnet_list=None):
-    """Parse the system ARP table (Windows `arp -a`).
+def _in_any_subnet(addr: ipaddress.IPv4Address, networks: list[ipaddress.IPv4Network]) -> bool:
+    return any(
+        addr in net and addr not in (net.network_address, net.broadcast_address) for net in networks
+    )
 
-    Returns a {ip: mac} mapping.  Normalises MAC addresses to colon-separated
-    uppercase (``00:11:22:33:44:55``).  When ``subnet_list`` is provided only
-    entries that fall within one of the supplied CIDRs are returned.
+
+def _parse_arp_line(line: str, networks: list[ipaddress.IPv4Network]) -> tuple[str, str] | None:
+    match = _MAC_PATTERN.search(line)
+    mac = _normalize_mac(match.group(0)) if match else None
+    if not mac:
+        return None
+    for token in line.split():
+        try:
+            addr = ipaddress.IPv4Address(token)
+        except ValueError:
+            continue
+        if is_special_address(addr) or (networks and not _in_any_subnet(addr, networks)):
+            continue
+        return str(addr), mac
+    return None
+
+
+def _parse_arp_table(subnet_list: Iterable[str] | None = None) -> dict[str, str]:
+    """Parse the system ARP table (``arp -a``) into ``{ip: MAC}``.
+
+    MACs are normalized to ``00:11:22:33:44:55``. With ``subnet_list`` only host
+    addresses inside those subnets are returned.
     """
     try:
         proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, check=True)
-        lines = proc.stdout.splitlines()
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return {}
-
     networks = _build_subnet_networks(subnet_list)
-
-    result: dict[str, str] = {}
-    for line in lines:
-        match = _MAC_PATTERN.search(line)
-        if not match:
-            continue
-        mac_raw = match.group(0)
-        mac = _normalize_mac(mac_raw)
-        if not mac:
-            continue
-
-        parts = line.strip().split()
-        for p in parts:
-            try:
-                ip_addr = ipaddress.IPv4Address(p)
-            except Exception:
-                continue
-            if ip_addr.is_multicast or ip_addr.is_loopback or ip_addr.is_unspecified or ip_addr.is_reserved or ip_addr.is_link_local:
-                continue
-            if networks:
-                if not any(ip_addr in net and ip_addr not in (net.network_address, net.broadcast_address) for net in networks):
-                    continue
-            result[str(ip_addr)] = mac
-            break
-
-    return result
-
-
-def _icmp_ping(ip: str, timeout_ms: int = 500) -> bool:
-    """Perform a single ICMP ping using system `ping` command. Returns True if alive."""
-    try:
-        # Windows: -n 1 pings, -w timeout in ms
-        cmd = ["ping", "-n", "1", "-w", str(int(timeout_ms)), ip]
-        proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return proc.returncode == 0
-    except Exception:
-        return False
+    entries = (_parse_arp_line(line, networks) for line in str(proc.stdout).splitlines())
+    return dict(entry for entry in entries if entry)
 
 
 def _tcp_connect(ip: str, port: int = 80, timeout_s: float = 1.0) -> bool:
     try:
         with socket.create_connection((ip, port), timeout=timeout_s):
             return True
-    except Exception:
+    except OSError:
         return False
 
 
 def _iter_ips_for_subnets(subnets: Iterable[str]) -> list[str]:
-    ips = []
-    for s in subnets:
+    ips: list[str] = []
+    for subnet in subnets:
         try:
-            net = ipaddress.IPv4Network(s, strict=False)
-            # skip very large ranges; keep to /16 or smaller
-            if net.num_addresses > 65536:
-                continue
-            for addr in net.hosts():
-                ips.append(str(addr))
-        except Exception:
+            network = ipaddress.IPv4Network(subnet, strict=False)
+        except ValueError:
             continue
+        if network.num_addresses <= _MAX_SWEEP_ADDRESSES:
+            ips.extend(str(addr) for addr in network.hosts())
     return ips
 
 
-def _python_ping_sweep(subnets, timeout_seconds=60, concurrency=64):
-    """ARP-first fast ping sweep for the provided subnet list.
+def _tcp_fallback(ips: list[str], timeout_seconds: float, concurrency: int) -> list[str]:
+    """Find hosts that answer on common TCP ports when ICMP found nothing new."""
+    responsive: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as executor:
+        futures = {
+            executor.submit(_tcp_connect, ip, port, _TCP_FALLBACK_TIMEOUT_SECONDS): ip
+            for ip in ips[:_TCP_FALLBACK_MAX_HOSTS]
+            for port in _TCP_FALLBACK_PORTS
+        }
+        try:
+            responsive.extend(
+                futures[future]
+                for future in concurrent.futures.as_completed(
+                    futures, timeout=max(1, timeout_seconds / 2)
+                )
+                if future.result()
+            )
+        except concurrent.futures.TimeoutError:  # distinct from builtin TimeoutError on 3.10
+            logger.debug("TCP fallback sweep hit its time budget")
+    return responsive
 
-    Returns a list of dicts similar to the PowerShell script output: [{"ip": "x.x.x.x", ...}, ...]
-    """
-    if subnets is None:
-        subnets = []
+
+def _python_ping_sweep(
+    subnets: Sequence[object] | None, timeout_seconds: float = 60, concurrency: int = 64
+) -> list[JsonDict]:
+    """ARP-first ping sweep; returns ``[{"ip", "mac", "hostname"}, ...]`` sorted by IP string."""
     subnet_list = [s for s in (subnets or []) if isinstance(s, str) and s]
-
     arp_map = _parse_arp_table(subnet_list)
+    seeded = set(arp_map)
+    ips_to_scan = [ip for ip in _iter_ips_for_subnets(subnet_list) if ip not in seeded]
 
-    seeded_ips = list(arp_map.keys())
-    ips_to_scan = _iter_ips_for_subnets(subnet_list)
-    if seeded_ips:
-        seeded_set = set(seeded_ips)
-        ips_to_scan = [ip for ip in ips_to_scan if ip not in seeded_set]
-    if not ips_to_scan:
-        unique_ips = sorted(set(seeded_ips))
-        return [{"ip": ip, "mac": arp_map.get(ip), "hostname": ip} for ip in unique_ips]
+    responsive = set(seeded)
+    if ips_to_scan:
+        low, high = _ICMP_TIMEOUT_BOUNDS_MS
+        timeout_ms = min(high, max(low, int((timeout_seconds / 10) * 1000)))
+        ping_results = IcmpScanner(timeout_ms=timeout_ms).batch_ping(ips_to_scan)
+        responsive.update(ip for ip, rtt in ping_results.items() if rtt is not None)
+        if len(responsive) <= len(seeded):
+            responsive.update(_tcp_fallback(ips_to_scan, timeout_seconds, concurrency))
+        arp_map = {**arp_map, **_parse_arp_table(subnet_list)}
 
-    timeout_ms = min(1000, max(150, int((timeout_seconds / 10) * 1000)))
-    responsive = list(seeded_ips)
-
-    scanner = IcmpScanner(timeout_ms=timeout_ms)
-    ping_results = scanner.batch_ping(ips_to_scan)
-    for ip, rtt in ping_results.items():
-        if rtt is not None:
-            responsive.append(ip)
-
-    if len(set(responsive)) <= len(set(seeded_ips)):
-        ports = [80, 443, 445, 3389, 22]
-        max_candidates = min(len(ips_to_scan), 128)
-        tcp_candidates = ips_to_scan[:max_candidates]
-        tcp_timeout = 0.3
-        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as ex:
-            tcp_futs = {}
-            for ip in tcp_candidates:
-                for p in ports:
-                    tcp_futs[ex.submit(_tcp_connect, ip, p, tcp_timeout)] = (ip, p)
-            try:
-                for fut in concurrent.futures.as_completed(tcp_futs, timeout=max(1, timeout_seconds / 2)):
-                    try:
-                        ok = fut.result()
-                    except Exception:
-                        ok = False
-                    if ok:
-                        ip, p = tcp_futs[fut]
-                        responsive.append(ip)
-            except TimeoutError:
-                pass
-
-    unique_ips = sorted(set(responsive))
-    refreshed_arp = _parse_arp_table(subnet_list)
-    arp_map = {**arp_map, **refreshed_arp}
-    return [{"ip": ip, "mac": arp_map.get(ip), "hostname": ip} for ip in unique_ips]
-
-if __name__ == "__main__":
-    print("Scanner module initialized.")
+    return [{"ip": ip, "mac": arp_map.get(ip), "hostname": ip} for ip in sorted(responsive)]

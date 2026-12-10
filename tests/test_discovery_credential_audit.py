@@ -13,32 +13,41 @@ class TestDiscoveryCredentialAudit(unittest.TestCase):
         with patch.dict(sys.modules, {"pysnmp": fake_pysnmp, "pysnmp.hlapi": fake_hlapi}):
             discovery = importlib.import_module("src.backend.discovery")
 
-            with patch.object(discovery, "clear_interfaces"), \
-                 patch.object(discovery, "clear_routes"), \
-                 patch.object(discovery, "save_interface"), \
-                 patch.object(discovery, "save_route"), \
-                 patch.object(discovery, "get_active_interfaces", return_value=[]), \
-                 patch.object(discovery, "get_routing_table", return_value=[]), \
-                 patch.object(discovery, "report_readiness", return_value={
-                     "subnets": [],
-                     "new": [],
-                     "missing": [],
-                     "priorities": {"high": [], "medium": [], "low": []},
-                     "gateways": [],
-                 }), \
-                 patch.object(discovery, "run_ps_script", return_value=[]), \
-                 patch.object(discovery, "resolve_snmp_credentials", return_value=(
-                     ["public"],
-                     {
-                         "source": "external_file",
-                         "loaded": True,
-                         "credential_count": 1,
-                         "load_error": None,
-                         "rotation_due": "2026-06-01T00:00:00",
-                         "expires_at": None,
-                     },
-                 )):
-
+            with (
+                patch.object(discovery, "clear_interfaces"),
+                patch.object(discovery, "clear_routes"),
+                patch.object(discovery, "save_interface"),
+                patch.object(discovery, "save_route"),
+                patch.object(discovery, "get_active_interfaces", return_value=[]),
+                patch.object(discovery, "get_routing_table", return_value=[]),
+                patch.object(
+                    discovery,
+                    "report_readiness",
+                    return_value={
+                        "subnets": [],
+                        "new": [],
+                        "missing": [],
+                        "priorities": {"high": [], "medium": [], "low": []},
+                        "gateways": [],
+                    },
+                ),
+                patch.object(discovery, "run_ps_script", return_value=[]),
+                patch.object(
+                    discovery,
+                    "resolve_snmp_credentials",
+                    return_value=(
+                        ["public"],
+                        {
+                            "source": "external_file",
+                            "loaded": True,
+                            "credential_count": 1,
+                            "load_error": None,
+                            "rotation_due": "2026-06-01T00:00:00",
+                            "expires_at": None,
+                        },
+                    ),
+                ),
+            ):
                 result = discovery.discover_all(scan_profile="safe")
 
                 self.assertIn("credential_audit", result)
@@ -53,33 +62,42 @@ class TestDiscoveryCredentialAudit(unittest.TestCase):
         with patch.dict(sys.modules, {"pysnmp": fake_pysnmp, "pysnmp.hlapi": fake_hlapi}):
             discovery = importlib.import_module("src.backend.discovery")
 
-            with patch.object(discovery, "clear_interfaces"), \
-                 patch.object(discovery, "clear_routes"), \
-                 patch.object(discovery, "save_interface"), \
-                 patch.object(discovery, "save_route"), \
-                 patch.object(discovery, "get_active_interfaces", return_value=[]), \
-                 patch.object(discovery, "get_routing_table", return_value=[]), \
-                 patch.object(discovery, "report_readiness", return_value={
-                     "subnets": [],
-                     "new": [],
-                     "missing": [],
-                     "priorities": {"high": [], "medium": [], "low": []},
-                     "gateways": [],
-                 }), \
-                 patch.object(discovery, "run_ps_script", return_value=[]), \
-                 patch.object(discovery, "add_log_entry") as add_log_entry_mock, \
-                 patch.object(discovery, "resolve_snmp_credentials", return_value=(
-                     [],
-                     {
-                         "source": "external_file",
-                         "loaded": False,
-                         "credential_count": 0,
-                         "load_error": "secrets_file_required_in_production",
-                         "rotation_due": None,
-                         "expires_at": None,
-                     },
-                 )):
-
+            with (
+                patch.object(discovery, "clear_interfaces"),
+                patch.object(discovery, "clear_routes"),
+                patch.object(discovery, "save_interface"),
+                patch.object(discovery, "save_route"),
+                patch.object(discovery, "get_active_interfaces", return_value=[]),
+                patch.object(discovery, "get_routing_table", return_value=[]),
+                patch.object(
+                    discovery,
+                    "report_readiness",
+                    return_value={
+                        "subnets": [],
+                        "new": [],
+                        "missing": [],
+                        "priorities": {"high": [], "medium": [], "low": []},
+                        "gateways": [],
+                    },
+                ),
+                patch.object(discovery, "run_ps_script", return_value=[]),
+                patch.object(discovery, "add_log_entry") as add_log_entry_mock,
+                patch.object(
+                    discovery,
+                    "resolve_snmp_credentials",
+                    return_value=(
+                        [],
+                        {
+                            "source": "external_file",
+                            "loaded": False,
+                            "credential_count": 0,
+                            "load_error": "secrets_file_required_in_production",
+                            "rotation_due": None,
+                            "expires_at": None,
+                        },
+                    ),
+                ),
+            ):
                 result = discovery.discover_all(scan_profile="safe")
 
                 self.assertEqual(
@@ -87,7 +105,8 @@ class TestDiscoveryCredentialAudit(unittest.TestCase):
                     "secrets_file_required_in_production",
                 )
                 warning_calls = [
-                    call for call in add_log_entry_mock.call_args_list
+                    call
+                    for call in add_log_entry_mock.call_args_list
                     if call.args and call.args[0] == "WARNING"
                 ]
                 self.assertTrue(

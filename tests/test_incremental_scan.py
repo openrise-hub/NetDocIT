@@ -1,11 +1,11 @@
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from src.backend.incremental import (
+    _get_known_ips,
+    get_cached_host_data,
     is_stable,
     split_targets,
-    get_cached_host_data,
-    _get_known_ips,
 )
 
 
@@ -17,16 +17,24 @@ class TestIsStable(unittest.TestCase):
         self.assertFalse(is_stable({"seen_count": 1, "flap_count": 0, "lifecycle_state": "new"}))
 
     def test_flapping_is_not_stable(self):
-        self.assertFalse(is_stable({"seen_count": 5, "flap_count": 1, "lifecycle_state": "returned"}))
+        self.assertFalse(
+            is_stable({"seen_count": 5, "flap_count": 1, "lifecycle_state": "returned"})
+        )
 
     def test_silent_is_not_stable(self):
-        self.assertFalse(is_stable({"seen_count": 10, "flap_count": 0, "lifecycle_state": "silent"}))
+        self.assertFalse(
+            is_stable({"seen_count": 10, "flap_count": 0, "lifecycle_state": "silent"})
+        )
 
     def test_missing_is_not_stable(self):
-        self.assertFalse(is_stable({"seen_count": 5, "flap_count": 0, "lifecycle_state": "missing"}))
+        self.assertFalse(
+            is_stable({"seen_count": 5, "flap_count": 0, "lifecycle_state": "missing"})
+        )
 
     def test_returned_no_flaps_is_stable(self):
-        self.assertTrue(is_stable({"seen_count": 3, "flap_count": 0, "lifecycle_state": "returned"}))
+        self.assertTrue(
+            is_stable({"seen_count": 3, "flap_count": 0, "lifecycle_state": "returned"})
+        )
 
     def test_seen_zero_is_not_stable(self):
         self.assertFalse(is_stable({"seen_count": 0, "flap_count": 0, "lifecycle_state": "new"}))
@@ -40,7 +48,9 @@ class TestSplitTargets(unittest.TestCase):
             "192.168.0.10": {"seen_count": 1, "flap_count": 0, "lifecycle_state": "new"},
             "192.168.0.20": {"seen_count": 3, "flap_count": 2, "lifecycle_state": "returned"},
         }
-        cached, fresh = split_targets(["192.168.0.1", "192.168.0.10", "192.168.0.20", "192.168.0.99"])
+        cached, fresh = split_targets(
+            ["192.168.0.1", "192.168.0.10", "192.168.0.20", "192.168.0.99"]
+        )
         self.assertEqual(cached, ["192.168.0.1"])
         self.assertEqual(sorted(fresh), ["192.168.0.10", "192.168.0.20", "192.168.0.99"])
 

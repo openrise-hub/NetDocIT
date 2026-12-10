@@ -1,29 +1,56 @@
-from datetime import datetime, timezone
+"""Provenance records: who collected a discovery summary, how, and from what (secrets redacted)."""
+
+from __future__ import annotations
+
+import copy
 import hashlib
 import json
-import copy
+from collections.abc import Sequence
+from typing import TypedDict
+
+from typing_extensions import Unpack
+
+from .clock import iso_utc_now
+from .json_types import JsonDict
 
 PROVENANCE_SCHEMA_VERSION = "5.1.0"
+_REDACTED_KEYS = frozenset({"credentials", "communities", "secrets", "secret", "values", "raw"})
 
 
-def _iso_utc_now():
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+class ProvenanceDetails(TypedDict, total=False):
+    task_id: str | None
+    config_snapshot: JsonDict | None
+    credential_audit: JsonDict | None
+    evidence: Sequence[object] | None
+    explainability: JsonDict | None
+    schema_version: str
 
 
-def _sanitize_credential_audit(cred_audit: dict) -> dict:
+def _sanitize_credential_audit(cred_audit: JsonDict | None) -> JsonDict:
+    safe = copy.deepcopy(cred_audit or {})
+    for key in safe:
+        if key.lower() in _REDACTED_KEYS:
+            safe[key] = "[REDACTED]"
+    return safe
+
+
+def _fingerprint_for_credential_audit(cred_audit: JsonDict) -> str:
+    encoded = json.dumps(
+        _sanitize_credential_audit(cred_audit), sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _credential_summary(cred_audit: JsonDict | None) -> JsonDict | None:
     if not cred_audit:
-        return {}
-    c = copy.deepcopy(cred_audit)
-    for k in list(c.keys()):
-        if k.lower() in ("credentials", "communities", "secrets", "secret", "values", "raw"):
-            c[k] = "[REDACTED]"
-    return c
-
-
-def _fingerprint_for_credential_audit(cred_audit: dict) -> str:
+        return None
     safe = _sanitize_credential_audit(cred_audit)
-    j = json.dumps(safe, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(j.encode("utf-8")).hexdigest()
+    return {
+        "source": safe.get("source"),
+        "credential_count": len(cred_audit.get("credentials") or []),
+        "load_error": safe.get("load_error"),
+        "cred_fingerprint": _fingerprint_for_credential_audit(cred_audit),
+    }
 
 
 def make_provenance(
@@ -31,40 +58,19 @@ def make_provenance(
     collector_version: str,
     module: str,
     function_name: str,
-    task_id: str | None = None,
-    config_snapshot: dict | None = None,
-    credential_audit: dict | None = None,
-    evidence: list | None = None,
-    explainability: dict | None = None,
-    schema_version: str = PROVENANCE_SCHEMA_VERSION,
-) -> dict:
-    """Create a lightweight provenance dictionary suitable for attaching to discovery summaries.
-
-    - Redacts raw secrets from `credential_audit` and includes a fingerprint instead.
-    - Keeps fields intentionally small and linkable to higher-level metadata.
-    """
-
-    prov = {
-        "provenance_schema_version": schema_version,
-        "collected_at": _iso_utc_now(),
+    **details: Unpack[ProvenanceDetails],
+) -> JsonDict:
+    """Lightweight provenance for a discovery summary; raw secrets become a fingerprint."""
+    source: JsonDict = {"module": module, "function": function_name}
+    if details.get("task_id"):
+        source["task_id"] = details.get("task_id")
+    return {
+        "provenance_schema_version": details.get("schema_version", PROVENANCE_SCHEMA_VERSION),
+        "collected_at": iso_utc_now(),
         "collector": {"name": collector_name, "version": collector_version},
-        "source": {"module": module, "function": function_name},
-        "config_snapshot": config_snapshot or {},
-        "credential_audit_summary": None,
-        "evidence": evidence or [],
-        "explainability": explainability or {},
+        "source": source,
+        "config_snapshot": details.get("config_snapshot") or {},
+        "credential_audit_summary": _credential_summary(details.get("credential_audit")),
+        "evidence": list(details.get("evidence") or []),
+        "explainability": details.get("explainability") or {},
     }
-
-    if task_id:
-        prov["source"]["task_id"] = task_id
-
-    if credential_audit:
-        safe = _sanitize_credential_audit(credential_audit)
-        prov["credential_audit_summary"] = {
-            "source": safe.get("source"),
-            "credential_count": len(credential_audit.get("credentials") or []),
-            "load_error": safe.get("load_error"),
-            "cred_fingerprint": _fingerprint_for_credential_audit(credential_audit),
-        }
-
-    return prov

@@ -39,12 +39,13 @@ class TestCliTimeoutPropagation(unittest.TestCase):
     def test_scan_command_forwards_timeout_to_run_discovery(self, _mock_init_db):
         app_main = self._load_main_module()
 
-        with patch.object(app_main, "run_reporting"), \
-             patch.object(app_main, "run_mapping"), \
-             patch.object(app_main, "run_discovery") as mock_run_discovery, \
-             patch.object(app_main, "DashboardApp") as mock_dashboard, \
-             patch("rich.live.Live") as mock_live:
-
+        with (
+            patch.object(app_main, "run_reporting"),
+            patch.object(app_main, "run_mapping"),
+            patch.object(app_main, "run_discovery") as mock_run_discovery,
+            patch.object(app_main, "DashboardApp") as mock_dashboard,
+            patch("rich.live.Live") as mock_live,
+        ):
             fake_app = MagicMock()
             fake_app.render.return_value = "layout"
             fake_app.console = MagicMock()

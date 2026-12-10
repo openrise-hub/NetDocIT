@@ -39,8 +39,10 @@ class TestSchedulerProfilePropagation(unittest.TestCase):
     def test_install_scheduler_includes_profile_in_task_command(self, _mock_init_db):
         app_main = self._load_main_module()
 
-        with patch.object(app_main, "is_admin", return_value=True), \
-             patch("subprocess.run") as mock_run:
+        with (
+            patch.object(app_main, "is_admin", return_value=True),
+            patch("subprocess.run") as mock_run,
+        ):
             mock_run.return_value = MagicMock()
 
             result = app_main.install_scheduler("08:30", profile="safe")

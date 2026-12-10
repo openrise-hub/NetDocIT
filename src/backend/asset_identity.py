@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 
-def _normalize(value: Any) -> str:
+def _normalize(value: object) -> str:
     return str(value or "").strip().lower()
 
 
@@ -14,7 +14,9 @@ def _identity_key(candidate: dict[str, Any]) -> str:
     return f"{mac}|{vendor}|{hostname}"
 
 
-def resolve_canonical_asset(sighting: dict[str, Any], existing_assets: list[dict[str, Any]]) -> dict[str, Any]:
+def resolve_canonical_asset(
+    sighting: dict[str, Any], existing_assets: list[dict[str, Any]]
+) -> dict[str, Any]:
     sighting_mac = _normalize(sighting.get("mac"))
     sighting_vendor = _normalize(sighting.get("vendor"))
     sighting_hostname = _normalize(sighting.get("hostname"))
@@ -54,7 +56,12 @@ def resolve_canonical_asset(sighting: dict[str, Any], existing_assets: list[dict
 
     best_asset = scored[0][1]
     aliases = []
-    for value in (best_asset.get("primary_mac"), sighting.get("mac"), sighting.get("hostname"), sighting.get("vendor")):
+    for value in (
+        best_asset.get("primary_mac"),
+        sighting.get("mac"),
+        sighting.get("hostname"),
+        sighting.get("vendor"),
+    ):
         normalized = _normalize(value)
         if normalized:
             aliases.append(str(value))

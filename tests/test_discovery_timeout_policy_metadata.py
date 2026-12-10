@@ -13,21 +13,26 @@ class TestDiscoveryTimeoutPolicyMetadata(unittest.TestCase):
         with patch.dict(sys.modules, {"pysnmp": fake_pysnmp, "pysnmp.hlapi": fake_hlapi}):
             discovery = importlib.import_module("src.backend.discovery")
 
-            with patch.object(discovery, "clear_interfaces"), \
-                 patch.object(discovery, "clear_routes"), \
-                 patch.object(discovery, "save_interface"), \
-                 patch.object(discovery, "save_route"), \
-                 patch.object(discovery, "get_active_interfaces", return_value=[]), \
-                 patch.object(discovery, "get_routing_table", return_value=[]), \
-                 patch.object(discovery, "report_readiness", return_value={
-                     "subnets": [],
-                     "new": [],
-                     "missing": [],
-                     "priorities": {"high": [], "medium": [], "low": []},
-                     "gateways": [],
-                 }), \
-                 patch.object(discovery, "run_ps_script", return_value=[]):
-
+            with (
+                patch.object(discovery, "clear_interfaces"),
+                patch.object(discovery, "clear_routes"),
+                patch.object(discovery, "save_interface"),
+                patch.object(discovery, "save_route"),
+                patch.object(discovery, "get_active_interfaces", return_value=[]),
+                patch.object(discovery, "get_routing_table", return_value=[]),
+                patch.object(
+                    discovery,
+                    "report_readiness",
+                    return_value={
+                        "subnets": [],
+                        "new": [],
+                        "missing": [],
+                        "priorities": {"high": [], "medium": [], "low": []},
+                        "gateways": [],
+                    },
+                ),
+                patch.object(discovery, "run_ps_script", return_value=[]),
+            ):
                 result = discovery.discover_all(scan_profile="balanced", script_timeout_seconds=45)
 
                 self.assertFalse(result["script_timeout_was_sanitized"])
@@ -41,21 +46,26 @@ class TestDiscoveryTimeoutPolicyMetadata(unittest.TestCase):
         with patch.dict(sys.modules, {"pysnmp": fake_pysnmp, "pysnmp.hlapi": fake_hlapi}):
             discovery = importlib.import_module("src.backend.discovery")
 
-            with patch.object(discovery, "clear_interfaces"), \
-                 patch.object(discovery, "clear_routes"), \
-                 patch.object(discovery, "save_interface"), \
-                 patch.object(discovery, "save_route"), \
-                 patch.object(discovery, "get_active_interfaces", return_value=[]), \
-                 patch.object(discovery, "get_routing_table", return_value=[]), \
-                 patch.object(discovery, "report_readiness", return_value={
-                     "subnets": [],
-                     "new": [],
-                     "missing": [],
-                     "priorities": {"high": [], "medium": [], "low": []},
-                     "gateways": [],
-                 }), \
-                 patch.object(discovery, "run_ps_script", return_value=[]):
-
+            with (
+                patch.object(discovery, "clear_interfaces"),
+                patch.object(discovery, "clear_routes"),
+                patch.object(discovery, "save_interface"),
+                patch.object(discovery, "save_route"),
+                patch.object(discovery, "get_active_interfaces", return_value=[]),
+                patch.object(discovery, "get_routing_table", return_value=[]),
+                patch.object(
+                    discovery,
+                    "report_readiness",
+                    return_value={
+                        "subnets": [],
+                        "new": [],
+                        "missing": [],
+                        "priorities": {"high": [], "medium": [], "low": []},
+                        "gateways": [],
+                    },
+                ),
+                patch.object(discovery, "run_ps_script", return_value=[]),
+            ):
                 result = discovery.discover_all(scan_profile="safe", script_timeout_seconds=0)
 
                 self.assertTrue(result["script_timeout_was_sanitized"])
@@ -68,21 +78,26 @@ class TestDiscoveryTimeoutPolicyMetadata(unittest.TestCase):
         with patch.dict(sys.modules, {"pysnmp": fake_pysnmp, "pysnmp.hlapi": fake_hlapi}):
             discovery = importlib.import_module("src.backend.discovery")
 
-            with patch.object(discovery, "clear_interfaces"), \
-                 patch.object(discovery, "clear_routes"), \
-                 patch.object(discovery, "save_interface"), \
-                 patch.object(discovery, "save_route"), \
-                 patch.object(discovery, "get_active_interfaces", return_value=[]), \
-                 patch.object(discovery, "get_routing_table", return_value=[]), \
-                 patch.object(discovery, "report_readiness", return_value={
-                     "subnets": [],
-                     "new": [],
-                     "missing": [],
-                     "priorities": {"high": [], "medium": [], "low": []},
-                     "gateways": [],
-                 }), \
-                 patch.object(discovery, "run_ps_script", return_value=[]):
-
+            with (
+                patch.object(discovery, "clear_interfaces"),
+                patch.object(discovery, "clear_routes"),
+                patch.object(discovery, "save_interface"),
+                patch.object(discovery, "save_route"),
+                patch.object(discovery, "get_active_interfaces", return_value=[]),
+                patch.object(discovery, "get_routing_table", return_value=[]),
+                patch.object(
+                    discovery,
+                    "report_readiness",
+                    return_value={
+                        "subnets": [],
+                        "new": [],
+                        "missing": [],
+                        "priorities": {"high": [], "medium": [], "low": []},
+                        "gateways": [],
+                    },
+                ),
+                patch.object(discovery, "run_ps_script", return_value=[]),
+            ):
                 result = discovery.discover_all(scan_profile="safe", script_timeout_seconds=45.7)
 
                 self.assertEqual(result["script_timeout_seconds"], 45)

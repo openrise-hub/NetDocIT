@@ -19,7 +19,13 @@ class TestPingSweepScript(unittest.TestCase):
         if shutil.which("powershell") is None:
             self.skipTest("powershell is not available on this runner")
 
-        script = pathlib.Path(__file__).resolve().parent.parent / "src" / "backend" / "scripts" / "ping_sweep.ps1"
+        script = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / "src"
+            / "backend"
+            / "scripts"
+            / "ping_sweep.ps1"
+        )
         result = subprocess.run(
             ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script)],
             capture_output=True,

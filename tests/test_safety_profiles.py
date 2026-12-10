@@ -1,9 +1,9 @@
 import unittest
 
 from src.backend.safety_profiles import (
-    resolve_safety_profile,
-    evaluate_safety_abort,
     SafetyProfile,
+    evaluate_safety_abort,
+    resolve_safety_profile,
 )
 
 
@@ -22,28 +22,39 @@ class TestSafetyProfiles(unittest.TestCase):
 
     def test_evaluate_safety_abort_on_timeout(self):
         prof = SafetyProfile("t", "safe", "business-hours", 1000, 0.1, 0, True)
-        reason = evaluate_safety_abort(prof, run_duration_seconds=1.0, timeout_ratio=0.2, backpressure_events=0, scan_error=False)
+        reason = evaluate_safety_abort(
+            prof,
+            run_duration_seconds=1.0,
+            timeout_ratio=0.2,
+            backpressure_events=0,
+            scan_error=False,
+        )
         self.assertEqual(reason, "safety_profile_abort")
 
     def test_evaluate_safety_abort_on_backpressure(self):
         prof = SafetyProfile("t", "safe", "business-hours", 1000, 0.5, 0, True)
-        reason = evaluate_safety_abort(prof, run_duration_seconds=1.0, timeout_ratio=0.0, backpressure_events=1, scan_error=False)
+        reason = evaluate_safety_abort(
+            prof,
+            run_duration_seconds=1.0,
+            timeout_ratio=0.0,
+            backpressure_events=1,
+            scan_error=False,
+        )
         self.assertEqual(reason, "safety_profile_abort")
 
     def test_evaluate_safety_abort_on_scan_error(self):
         prof = SafetyProfile("t", "safe", "business-hours", 1000, 0.5, 5, True)
-        reason = evaluate_safety_abort(prof, run_duration_seconds=1.0, timeout_ratio=0.0, backpressure_events=0, scan_error=True)
+        reason = evaluate_safety_abort(
+            prof,
+            run_duration_seconds=1.0,
+            timeout_ratio=0.0,
+            backpressure_events=0,
+            scan_error=True,
+        )
         self.assertEqual(reason, "safety_scan_error")
 
 
-if __name__ == "__main__":
-    unittest.main()
-import unittest
-
-from src.backend.safety_profiles import resolve_safety_profile
-
-
-class TestSafetyProfiles(unittest.TestCase):
+class TestSafetyProfileDefaults(unittest.TestCase):
     def test_safe_profile_is_conservative_during_business_hours(self):
         profile = resolve_safety_profile("safe", current_hour=10)
 

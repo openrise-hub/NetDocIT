@@ -17,7 +17,9 @@ class TestAdaptiveScheduler(unittest.TestCase):
         result = scheduler.run(tasks)
 
         dispatch_subnets = [entry[1] for entry in result["dispatch_order"] if entry[0] == "icmp"]
-        self.assertEqual(dispatch_subnets[:4], ["10.0.0.0/24", "10.0.1.0/24", "10.0.0.0/24", "10.0.1.0/24"])
+        self.assertEqual(
+            dispatch_subnets[:4], ["10.0.0.0/24", "10.0.1.0/24", "10.0.0.0/24", "10.0.1.0/24"]
+        )
 
     def test_backpressure_never_exceeds_hard_worker_limit(self):
         call_state = {"index": 0}
@@ -29,12 +31,11 @@ class TestAdaptiveScheduler(unittest.TestCase):
                 raise TimeoutError("simulated timeout")
             return {"ok": True}
 
-        tasks = [
-            ProbeTask("wmi", "10.10.0.0/24", f"host-{i}", flaky_probe)
-            for i in range(12)
-        ]
+        tasks = [ProbeTask("wmi", "10.10.0.0/24", f"host-{i}", flaky_probe) for i in range(12)]
 
-        scheduler = AdaptiveProbeScheduler(hard_limits={"icmp": 1, "tcp": 1, "snmp": 1, "wmi": 3}, latency_spike_seconds=0.001)
+        scheduler = AdaptiveProbeScheduler(
+            hard_limits={"icmp": 1, "tcp": 1, "snmp": 1, "wmi": 3}, latency_spike_seconds=0.001
+        )
         result = scheduler.run(tasks)
         metrics = result["metrics"]["wmi"]
 
@@ -76,7 +77,9 @@ class TestAdaptiveScheduler(unittest.TestCase):
         tcp_metrics = result["metrics"]["tcp"]
 
         self.assertGreater(tcp_metrics["latency_p95_seconds"], 0)
-        self.assertGreater(tcp_metrics["recommended_timeout_seconds"], tcp_metrics["latency_p95_seconds"])
+        self.assertGreater(
+            tcp_metrics["recommended_timeout_seconds"], tcp_metrics["latency_p95_seconds"]
+        )
 
     def test_dynamic_scaling_reacts_to_high_latency_variance(self):
         delays = [0.001, 0.030, 0.001, 0.030, 0.001, 0.030]
@@ -133,14 +136,8 @@ class TestAdaptiveScheduler(unittest.TestCase):
             time.sleep(0.02)
             return {"ok": True}
 
-        tasks = [
-            ProbeTask("icmp", "10.0.5.0/24", f"icmp-{i}", slow_probe)
-            for i in range(4)
-        ]
-        tasks += [
-            ProbeTask("tcp", "10.0.6.0/24", f"tcp-{i}", slow_probe)
-            for i in range(4)
-        ]
+        tasks = [ProbeTask("icmp", "10.0.5.0/24", f"icmp-{i}", slow_probe) for i in range(4)]
+        tasks += [ProbeTask("tcp", "10.0.6.0/24", f"tcp-{i}", slow_probe) for i in range(4)]
 
         scheduler = AdaptiveProbeScheduler(
             hard_limits={"icmp": 4, "tcp": 4, "snmp": 1, "wmi": 1},

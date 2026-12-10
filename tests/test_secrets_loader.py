@@ -10,10 +10,13 @@ from src.backend.secrets import resolve_snmp_credentials
 class TestSecretsLoader(unittest.TestCase):
     def test_loads_snmp_credentials_from_external_file(self):
         with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as handle:
-            json.dump({
-                "credentials": {"snmp": ["alpha", "beta"]},
-                "metadata": {"rotation_due": "2026-06-01T00:00:00"},
-            }, handle)
+            json.dump(
+                {
+                    "credentials": {"snmp": ["alpha", "beta"]},
+                    "metadata": {"rotation_due": "2026-06-01T00:00:00"},
+                },
+                handle,
+            )
             secrets_path = handle.name
 
         try:

@@ -1,8 +1,14 @@
 import importlib
+import itertools
 import sys
 import types
 import unittest
 from unittest.mock import patch
+
+
+def _clock(*readings):
+    """Monotonic readings in order, then the last one forever (other code may read the clock)."""
+    return itertools.chain(readings, itertools.repeat(readings[-1]))
 
 
 class TestDiscoverySubnetSelection(unittest.TestCase):
@@ -31,28 +37,49 @@ class TestDiscoverySubnetSelection(unittest.TestCase):
             discovery = importlib.import_module("src.backend.discovery")
 
             routes = [
-                {"network": "192.168.0.0", "prefix_len": "24", "gateway": "0.0.0.0", "interface": "Wi-Fi", "local_addr": "192.168.0.186"},
-                {"network": "0.0.0.0", "prefix_len": "0", "gateway": "192.168.0.1", "interface": "Wi-Fi", "local_addr": "192.168.0.186"},
+                {
+                    "network": "192.168.0.0",
+                    "prefix_len": "24",
+                    "gateway": "0.0.0.0",
+                    "interface": "Wi-Fi",
+                    "local_addr": "192.168.0.186",
+                },
+                {
+                    "network": "0.0.0.0",
+                    "prefix_len": "0",
+                    "gateway": "192.168.0.1",
+                    "interface": "Wi-Fi",
+                    "local_addr": "192.168.0.186",
+                },
             ]
 
-            with patch.object(discovery, "clear_interfaces"), \
-                 patch.object(discovery, "clear_routes"), \
-                 patch.object(discovery, "save_interface"), \
-                 patch.object(discovery, "save_route"), \
-                 patch.object(discovery, "get_active_interfaces", return_value=[]), \
-                 patch.object(discovery, "get_routing_table", return_value=routes), \
-                 patch.object(discovery, "report_readiness", return_value={
-                     "subnets": [{"cidr": "192.168.0.0/24", "tag": "Wi-Fi"}],
-                     "new": [],
-                     "missing": [],
-                     "priorities": {"high": [], "medium": [], "low": []},
-                     "gateways": ["192.168.0.1"],
-                 }), \
-                 patch.object(discovery, "run_ps_script", side_effect=[[], []]), \
-                 patch.object(discovery, "scan_appliances", return_value=[]), \
-                 patch.object(discovery, "add_log_entry"), \
-                 patch.object(discovery.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0, 14.0, 15.0]):
-
+            with (
+                patch.object(discovery, "clear_interfaces"),
+                patch.object(discovery, "clear_routes"),
+                patch.object(discovery, "save_interface"),
+                patch.object(discovery, "save_route"),
+                patch.object(discovery, "get_active_interfaces", return_value=[]),
+                patch.object(discovery, "get_routing_table", return_value=routes),
+                patch.object(
+                    discovery,
+                    "report_readiness",
+                    return_value={
+                        "subnets": [{"cidr": "192.168.0.0/24", "tag": "Wi-Fi"}],
+                        "new": [],
+                        "missing": [],
+                        "priorities": {"high": [], "medium": [], "low": []},
+                        "gateways": ["192.168.0.1"],
+                    },
+                ),
+                patch.object(discovery, "run_ps_script", side_effect=[[], []]),
+                patch.object(discovery, "scan_appliances", return_value=[]),
+                patch.object(discovery, "add_log_entry"),
+                patch.object(
+                    discovery.time,
+                    "monotonic",
+                    side_effect=_clock(10.0, 11.0, 12.0, 13.0, 14.0, 15.0),
+                ),
+            ):
                 result = discovery.discover_all(script_timeout_seconds=5)
 
                 self.assertEqual(result["scan_completion_state"], "completed")

@@ -1,16 +1,15 @@
-import socket
 import struct
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from src.backend.transports.icmp import (
-    ICMP_ECHO_REQUEST,
     ICMP_ECHO_REPLY,
-    _checksum,
-    _build_echo_request,
-    _subprocess_ping,
-    _raw_socket_available,
+    ICMP_ECHO_REQUEST,
     IcmpScanner,
+    _build_echo_request,
+    _checksum,
+    _raw_socket_available,
+    _subprocess_ping,
 )
 
 
@@ -36,7 +35,7 @@ class TestBuildEchoRequest(unittest.TestCase):
     def test_correct_type_and_code(self):
         pkt = _build_echo_request(42, 0xABCD)
         self.assertEqual(pkt[0], ICMP_ECHO_REQUEST)  # type
-        self.assertEqual(pkt[1], 0)                   # code
+        self.assertEqual(pkt[1], 0)  # code
 
     def test_identifier_and_sequence(self):
         pkt = _build_echo_request(42, 0xABCD)

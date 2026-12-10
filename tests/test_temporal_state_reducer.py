@@ -15,7 +15,9 @@ class TestTemporalStateReducer(unittest.TestCase):
             }
         ]
 
-        result = reduce_temporal_state(previous_state, current_scan, scan_run_id="scan-1", absent_threshold=1)
+        result = reduce_temporal_state(
+            previous_state, current_scan, scan_run_id="scan-1", absent_threshold=1
+        )
 
         self.assertEqual(result["state_by_asset_id"][1]["lifecycle_state"], "new")
         self.assertEqual(result["state_by_asset_id"][1]["seen_count"], 1)
@@ -34,10 +36,19 @@ class TestTemporalStateReducer(unittest.TestCase):
             }
         }
 
-        silent_result = reduce_temporal_state(previous_state, [], scan_run_id="scan-2", absent_threshold=1)
+        silent_result = reduce_temporal_state(
+            previous_state, [], scan_run_id="scan-2", absent_threshold=1
+        )
         returned_result = reduce_temporal_state(
             silent_result["state_by_asset_id"],
-            [{"canonical_asset_id": 1, "canonical_key": "asset-a", "sighting_key": "s2", "ip": "10.0.0.10"}],
+            [
+                {
+                    "canonical_asset_id": 1,
+                    "canonical_key": "asset-a",
+                    "sighting_key": "s2",
+                    "ip": "10.0.0.10",
+                }
+            ],
             scan_run_id="scan-3",
             absent_threshold=1,
         )

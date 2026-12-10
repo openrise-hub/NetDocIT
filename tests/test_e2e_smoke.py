@@ -6,12 +6,13 @@ WMI/SNMP enrichment → ingestion → reporting.
 """
 
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 
 class TestEndToEndSmoke(unittest.TestCase):
     def setUp(self):
         from src.backend.database import init_db
+
         init_db()
 
     @patch("src.backend.discovery.scan_appliances")
@@ -30,8 +31,14 @@ class TestEndToEndSmoke(unittest.TestCase):
                         {"name": "Ethernet", "ipv4": "10.0.0.1", "mac": "aa-bb-cc-dd-ee-ff"}
                     ],
                     "routes": [
-                        {"network": "10.0.0.0", "prefix_len": "24", "gateway": "10.0.0.1",
-                         "interface": "Ethernet", "netmask": "255.255.255.0", "local_addr": "10.0.0.1"}
+                        {
+                            "network": "10.0.0.0",
+                            "prefix_len": "24",
+                            "gateway": "10.0.0.1",
+                            "interface": "Ethernet",
+                            "netmask": "255.255.255.0",
+                            "local_addr": "10.0.0.1",
+                        }
                     ],
                 }
             if "ping_sweep" in script:
@@ -66,8 +73,9 @@ class TestEndToEndSmoke(unittest.TestCase):
     @patch("src.backend.transports.icmp._raw_socket_available")
     @patch("src.backend.discovery.run_ps_script")
     def test_ingest_live_data_persists_results(self, mock_ps, mock_raw, mock_snmp, mock_subproc):
+        from src.backend.database import get_devices_sorted_by_ip
         from src.backend.discovery import discover_all
-        from src.backend.database import ingest_live_data, get_devices_sorted_by_ip
+        from src.backend.ingestion import ingest_live_data
 
         mock_raw.return_value = False
         mock_snmp.return_value = []
@@ -80,17 +88,26 @@ class TestEndToEndSmoke(unittest.TestCase):
                         {"name": "Ethernet", "ipv4": "192.168.1.10", "mac": "cc-dd-ee-ff-00-11"}
                     ],
                     "routes": [
-                        {"network": "192.168.1.0", "prefix_len": "24", "gateway": "192.168.1.1",
-                         "interface": "Ethernet", "netmask": "255.255.255.0", "local_addr": "192.168.1.10"}
+                        {
+                            "network": "192.168.1.0",
+                            "prefix_len": "24",
+                            "gateway": "192.168.1.1",
+                            "interface": "Ethernet",
+                            "netmask": "255.255.255.0",
+                            "local_addr": "192.168.1.10",
+                        }
                     ],
                 }
             if "ping_sweep" in script:
-                return [
-                    {"ip": "192.168.1.100", "mac": "ee-ee-ee-ee-ee-ee", "hostname": "device-1"}
-                ]
+                return [{"ip": "192.168.1.100", "mac": "ee-ee-ee-ee-ee-ee", "hostname": "device-1"}]
             if "host_enum" in script:
                 return [
-                    {"ip": "192.168.1.100", "hostname": "device-1", "os": "Windows 11", "vendor": "Lenovo"}
+                    {
+                        "ip": "192.168.1.100",
+                        "hostname": "device-1",
+                        "os": "Windows 11",
+                        "vendor": "Lenovo",
+                    }
                 ]
             return []
 
@@ -110,8 +127,9 @@ class TestEndToEndSmoke(unittest.TestCase):
     @patch("src.backend.transports.icmp._raw_socket_available")
     @patch("src.backend.discovery.run_ps_script")
     def test_preflight_scope_deny_blocks_scan(self, mock_ps, mock_raw, mock_snmp, mock_subproc):
-        from src.backend.discovery import discover_all
         from unittest.mock import patch as _patch
+
+        from src.backend.discovery import discover_all
 
         mock_raw.return_value = False
         mock_snmp.return_value = []
@@ -124,8 +142,14 @@ class TestEndToEndSmoke(unittest.TestCase):
                         {"name": "Ethernet", "ipv4": "10.0.0.1", "mac": "ff-ee-dd-cc-bb-aa"}
                     ],
                     "routes": [
-                        {"network": "10.0.0.0", "prefix_len": "24", "gateway": "10.0.0.1",
-                         "interface": "Ethernet", "netmask": "255.255.255.0", "local_addr": "10.0.0.1"}
+                        {
+                            "network": "10.0.0.0",
+                            "prefix_len": "24",
+                            "gateway": "10.0.0.1",
+                            "interface": "Ethernet",
+                            "netmask": "255.255.255.0",
+                            "local_addr": "10.0.0.1",
+                        }
                     ],
                 }
             return []
@@ -134,6 +158,7 @@ class TestEndToEndSmoke(unittest.TestCase):
 
         with _patch("src.backend.discovery.load_scope_policy") as mock_policy:
             from src.backend.safety_policy import ScopePolicy
+
             mock_policy.return_value = ScopePolicy(
                 allow_subnets=frozenset(),
                 deny_subnets=frozenset(["10.0.0.0/24"]),

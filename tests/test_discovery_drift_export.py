@@ -1,4 +1,5 @@
 import json
+
 from src.presentation.exporter import MarkdownGenerator
 
 
@@ -21,7 +22,7 @@ def test_export_includes_drift(tmp_path):
     assert "5.3.0" in content
     start = content.find('<script id="drift-data" type="application/json">')
     assert start != -1
-    start2 = content.find('>', start) + 1
-    end = content.find('</script>', start2)
+    start2 = content.find(">", start) + 1
+    end = content.find("</script>", start2)
     parsed = json.loads(content[start2:end].strip())
     assert parsed["drift_schema_version"] == "5.3.0"

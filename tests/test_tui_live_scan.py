@@ -7,21 +7,36 @@ def test_live_scan_sort_filter_and_selection_details():
         "provenance": {
             "collector": {"name": "netdocit", "version": "1.0"},
             "source": {"module": "src.backend.discovery", "function": "discover_all"},
-            "credential_audit_summary": {"cred_fingerprint": "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"},
+            "credential_audit_summary": {
+                "cred_fingerprint": "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+            },
         }
     }
 
-    app.apply_scan_event("scan_targets_found", {
-        "targets": [
-            {"ip": "192.0.2.20", "hostname": "beta", "vendor": "VendorB"},
-            {"ip": "192.0.2.10", "hostname": "alpha", "vendor": "VendorA"},
-        ],
-        "count": 2,
-    })
-    app.apply_scan_event("host_details_ready", {
-        "host_data": [{"ip": "192.0.2.10", "hostname": "alpha", "confidence": 0.88}],
-        "snmp_data": [{"ip": "192.0.2.20", "hostname": "beta", "vendor": "VendorB", "explainability": {"why": "match", "how": "snmp", "confidence": 0.91}}],
-    })
+    app.apply_scan_event(
+        "scan_targets_found",
+        {
+            "targets": [
+                {"ip": "192.0.2.20", "hostname": "beta", "vendor": "VendorB"},
+                {"ip": "192.0.2.10", "hostname": "alpha", "vendor": "VendorA"},
+            ],
+            "count": 2,
+        },
+    )
+    app.apply_scan_event(
+        "host_details_ready",
+        {
+            "host_data": [{"ip": "192.0.2.10", "hostname": "alpha", "confidence": 0.88}],
+            "snmp_data": [
+                {
+                    "ip": "192.0.2.20",
+                    "hostname": "beta",
+                    "vendor": "VendorB",
+                    "explainability": {"why": "match", "how": "snmp", "confidence": 0.91},
+                }
+            ],
+        },
+    )
 
     visible = app._live_visible_devices()
     assert visible[0]["ip"] == "192.0.2.10"
@@ -48,7 +63,10 @@ def test_scan_status_text_includes_budget_state():
     app.live_scan_counts = {"found": 4, "enriched": 2}
     app.live_scan_sort_mode = "confidence"
     app.live_scan_filter_mode = "fresh"
-    app.last_discovery_summary = {"scan_completion_state": "budget_exceeded", "script_timeout_seconds": 60}
+    app.last_discovery_summary = {
+        "scan_completion_state": "budget_exceeded",
+        "script_timeout_seconds": 60,
+    }
 
     status_text = app._scan_status_text()
 
