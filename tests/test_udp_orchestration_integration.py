@@ -6,7 +6,8 @@ import types
 import unittest
 from unittest.mock import patch
 
-from src.backend import database
+from src.backend import database, ingestion
+from src.backend.protocol_depth import build_service_identity_summary
 
 
 class TestUdpOrchestrationIntegration(unittest.TestCase):
@@ -49,7 +50,7 @@ class TestUdpOrchestrationIntegration(unittest.TestCase):
                         "sysName": "core-switch-2",
                         "sysDescr": "Cisco IOS Software",
                         "vendor": "Contoso",
-                    }
+                    },
                 ]
 
             probe_results = discovery.run_scan_with_probes(
@@ -64,12 +65,12 @@ class TestUdpOrchestrationIntegration(unittest.TestCase):
                 "snmp_data": probe_results,
                 "scan_completion_state": "completed",
             }
-            summary["service_identity"] = discovery.build_service_identity_summary(summary)
+            summary["service_identity"] = build_service_identity_summary(summary)
 
             self.assertEqual(summary["service_identity"]["display_name"], "snmp")
             self.assertEqual(summary["service_identity"]["state"], "known")
 
-            ingest_result = database.ingest_live_data(summary)
+            ingest_result = ingestion.ingest_live_data(summary)
             self.assertEqual(ingest_result["observation_count"], 2)
             self.assertEqual(ingest_result["resolved_host_count"], 1)
 

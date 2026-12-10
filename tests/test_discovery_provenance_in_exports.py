@@ -1,5 +1,5 @@
-import os
 import json
+
 from src.presentation.exporter import MarkdownGenerator
 
 
@@ -26,8 +26,8 @@ def test_export_includes_provenance(tmp_path):
     # find the script tag content if present
     start = content.find('<script id="provenance-data" type="application/json">')
     assert start != -1, "provenance JSON script tag missing"
-    start2 = content.find('>', start) + 1
-    end = content.find('</script>', start2)
+    start2 = content.find(">", start) + 1
+    end = content.find("</script>", start2)
     json_text = content[start2:end].strip()
     parsed = json.loads(json_text)
     assert parsed["provenance_schema_version"] == "5.1.0"

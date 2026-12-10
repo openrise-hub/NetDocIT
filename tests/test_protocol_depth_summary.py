@@ -17,7 +17,7 @@ class TestProtocolDepthSummary(unittest.TestCase):
                         "ip": "10.0.0.21",
                         "sysName": "core-switch-2",
                         "sysDescr": "Cisco IOS Software",
-                    }
+                    },
                 ],
                 "host_data": [],
             }

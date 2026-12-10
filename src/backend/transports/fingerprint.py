@@ -33,26 +33,26 @@ def _normalize_banner(raw: str | None) -> str:
     return str(raw or "").strip().lower()
 
 
+_BANNER_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    # (service, prefixes, substrings) — first matching rule wins.
+    ("ssh", ("ssh-",), ()),
+    ("ftp", (), ("ftp",)),
+    ("smtp", ("220",), ("smtp", "mail")),
+    ("http", ("http/",), ("http", "<html")),
+)
+
+
 def _match_from_banner(banner: str) -> str | None:
-    b = _normalize_banner(banner)
-    if not b:
+    text = _normalize_banner(banner)
+    if not text:
         return None
-    if b.startswith("ssh-"):
-        return "ssh"
-    if "ftp" in b:
-        return "ftp"
-    if "smtp" in b or "mail" in b:
-        return "smtp"
-    if b.startswith("220"):
-        return "smtp"
-    if "http" in b or b.startswith("http/") or "<html" in b:
-        return "http"
+    for service, prefixes, substrings in _BANNER_RULES:
+        if text.startswith(prefixes) or any(part in text for part in substrings):
+            return service
     return None
 
 
-def identify_service(
-    port: int, banner: str | None, rtt_ms: float | None = None
-) -> dict[str, Any]:
+def identify_service(port: int, banner: str | None, rtt_ms: float | None = None) -> dict[str, Any]:
     """Produce a single evidence item from a single port probe.
 
     Returns a dict with ``service_hint``, ``confidence``, ``transport`` and
@@ -83,33 +83,26 @@ def identify_service(
 
 
 def classify_host_services(
-    host_results: list[dict],
+    host_results: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Turn a TCP scan result list for one host into evidence items.
 
     Expected input is the output of ``TcpPortScanner.scan_hosts()[ip]``.
     """
-    evidence: list[dict[str, Any]] = []
-    for entry in host_results:
-        if not entry.get("open"):
-            continue
-        item = identify_service(
-            port=entry["port"],
-            banner=entry.get("banner"),
-            rtt_ms=entry.get("rtt_ms"),
-        )
-        evidence.append(item)
-    return evidence
+    return [
+        identify_service(port=entry["port"], banner=entry.get("banner"), rtt_ms=entry.get("rtt_ms"))
+        for entry in host_results
+        if entry.get("open")
+    ]
 
 
-def build_service_summary(host_results_by_ip: dict[str, list[dict]]) -> dict[str, list[str]]:
+def build_service_summary(
+    host_results_by_ip: dict[str, list[dict[str, Any]]],
+) -> dict[str, list[str]]:
     """Quick per-host summary: ``{ip: ["http", "ssh", ...]}``."""
-    summary: dict[str, list[str]] = {}
-    for ip, entries in host_results_by_ip.items():
-        open_ports = [e["port"] for e in entries if e.get("open")]
-        services = []
-        for port in sorted(set(open_ports)):
-            service = PORT_SERVICE_MAP.get(port, f"port-{port}")
-            services.append(service)
-        summary[ip] = sorted(set(services))
-    return summary
+    return {
+        ip: sorted(
+            {PORT_SERVICE_MAP.get(e["port"], f"port-{e['port']}") for e in entries if e.get("open")}
+        )
+        for ip, entries in host_results_by_ip.items()
+    }

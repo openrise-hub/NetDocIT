@@ -1,11 +1,12 @@
-from datetime import datetime, timezone
+"""Versioned JSON export envelope for inventory.json."""
+
+from __future__ import annotations
+
 from typing import Any
 
+from ..backend.clock import iso_utc_now
+
 EXPORT_SCHEMA_VERSION = "5.4.0"
-
-
-def _iso_utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def build_export_package(
@@ -18,7 +19,7 @@ def build_export_package(
 ) -> dict[str, Any]:
     return {
         "export_schema_version": EXPORT_SCHEMA_VERSION,
-        "generated_at": _iso_utc_now(),
+        "generated_at": iso_utc_now(),
         "report_name": report_name,
         "device_count": len(devices or []),
         "device_stats": device_stats,

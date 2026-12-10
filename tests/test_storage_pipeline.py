@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from src.backend import database
+from src.backend import database, ingestion
 
 
 class TestStoragePipeline(unittest.TestCase):
@@ -26,7 +26,7 @@ class TestStoragePipeline(unittest.TestCase):
             "scan_completion_state": "completed",
         }
 
-        database.ingest_live_data(summary)
+        ingestion.ingest_live_data(summary)
 
         with database.get_db_connection() as conn:
             cursor = conn.cursor()
@@ -42,7 +42,7 @@ class TestStoragePipeline(unittest.TestCase):
         self.assertEqual(rows[0][3], "Contoso")
 
     def test_ingest_live_data_keeps_resolved_hosts_on_aborted_scan(self):
-        database.ingest_live_data(
+        ingestion.ingest_live_data(
             {
                 "scan_data": [{"ip": "10.0.0.20", "mac": "00-11-22-33-44-55"}],
                 "host_data": [{"ip": "10.0.0.20", "hostname": "baseline"}],
@@ -51,7 +51,7 @@ class TestStoragePipeline(unittest.TestCase):
             }
         )
 
-        database.ingest_live_data(
+        ingestion.ingest_live_data(
             {
                 "scan_data": [{"ip": "10.0.0.99", "mac": "AA-00-00-00-00-99"}],
                 "host_data": [{"ip": "10.0.0.99", "hostname": "interrupted"}],
@@ -74,11 +74,13 @@ class TestStoragePipeline(unittest.TestCase):
             "snmp_data": [],
         }
 
-        scan_run_id, inserted = database.persist_probe_observations(summary, batch_size=50)
+        scan_run_id, inserted = ingestion.persist_probe_observations(summary, batch_size=50)
 
         with database.get_db_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM probe_observations WHERE scan_run_id = ?", (scan_run_id,))
+            cursor.execute(
+                "SELECT COUNT(*) FROM probe_observations WHERE scan_run_id = ?", (scan_run_id,)
+            )
             count = cursor.fetchone()[0]
 
         self.assertEqual(inserted, 350)
@@ -100,7 +102,7 @@ class TestStoragePipeline(unittest.TestCase):
             "snmp_data": [],
         }
 
-        scan_run_id, inserted = database.persist_probe_observations(summary)
+        scan_run_id, inserted = ingestion.persist_probe_observations(summary)
 
         with database.get_db_connection() as conn:
             cursor = conn.cursor()

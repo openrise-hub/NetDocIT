@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from src.backend import database
+from src.backend import database, ingestion
 
 
 class TestTemporalStateRegressions(unittest.TestCase):
@@ -34,8 +34,8 @@ class TestTemporalStateRegressions(unittest.TestCase):
             "scan_completion_state": "aborted",
         }
 
-        database.ingest_live_data(completed)
-        database.ingest_live_data(aborted)
+        ingestion.ingest_live_data(completed)
+        ingestion.ingest_live_data(aborted)
 
         with database.get_db_connection() as conn:
             cursor = conn.cursor()

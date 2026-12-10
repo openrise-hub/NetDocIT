@@ -1,8 +1,14 @@
 import importlib
+import itertools
 import sys
 import types
 import unittest
 from unittest.mock import patch
+
+
+def _clock(*readings):
+    """Monotonic readings in order, then the last one forever (other code may read the clock)."""
+    return itertools.chain(readings, itertools.repeat(readings[-1]))
 
 
 class TestDiscoveryTimeoutBudget(unittest.TestCase):
@@ -14,24 +20,31 @@ class TestDiscoveryTimeoutBudget(unittest.TestCase):
             discovery = importlib.import_module("src.backend.discovery")
             log_messages = []
 
-            with patch.object(discovery, "clear_interfaces"), \
-                 patch.object(discovery, "clear_routes"), \
-                 patch.object(discovery, "save_interface"), \
-                 patch.object(discovery, "save_route"), \
-                 patch.object(discovery, "get_active_interfaces", return_value=[]), \
-                 patch.object(discovery, "get_routing_table", return_value=[]), \
-                 patch.object(discovery, "report_readiness", return_value={
-                     "subnets": [],
-                     "new": [],
-                     "missing": [],
-                     "priorities": {"high": [], "medium": [], "low": []},
-                     "gateways": [],
-                 }), \
-                 patch.object(discovery, "run_ps_script", return_value=[]), \
-                 patch.object(discovery, "add_log_entry") as add_log_entry, \
-                 patch.object(discovery.time, "monotonic", side_effect=[10.0, 15.0]):
-
-                result = discovery.discover_all(script_timeout_seconds=3, log_fn=log_messages.append)
+            with (
+                patch.object(discovery, "clear_interfaces"),
+                patch.object(discovery, "clear_routes"),
+                patch.object(discovery, "save_interface"),
+                patch.object(discovery, "save_route"),
+                patch.object(discovery, "get_active_interfaces", return_value=[]),
+                patch.object(discovery, "get_routing_table", return_value=[]),
+                patch.object(
+                    discovery,
+                    "report_readiness",
+                    return_value={
+                        "subnets": [],
+                        "new": [],
+                        "missing": [],
+                        "priorities": {"high": [], "medium": [], "low": []},
+                        "gateways": [],
+                    },
+                ),
+                patch.object(discovery, "run_ps_script", return_value=[]),
+                patch.object(discovery, "add_log_entry") as add_log_entry,
+                patch.object(discovery.time, "monotonic", side_effect=_clock(10.0, 15.0)),
+            ):
+                result = discovery.discover_all(
+                    script_timeout_seconds=3, log_fn=log_messages.append
+                )
 
                 self.assertTrue(result["scan_timeout_exceeded"])
                 self.assertEqual(result["scan_completion_state"], "budget_exceeded")

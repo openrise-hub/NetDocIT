@@ -10,5 +10,7 @@ class ReachabilityDecision:
 
 def choose_reachability_path(target: str, is_local_target: bool) -> ReachabilityDecision:
     if is_local_target:
-        return ReachabilityDecision(target=target, primary_transport="arp", fallback_transport="icmp")
+        return ReachabilityDecision(
+            target=target, primary_transport="arp", fallback_transport="icmp"
+        )
     return ReachabilityDecision(target=target, primary_transport="icmp", fallback_transport=None)

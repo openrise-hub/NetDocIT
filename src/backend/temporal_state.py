@@ -11,7 +11,9 @@ def reduce_temporal_state(
 ) -> dict[str, Any]:
     previous_state = previous_state or {}
     current_by_asset_id = {
-        int(item["canonical_asset_id"]): item for item in current_scan if item.get("canonical_asset_id") is not None
+        int(item["canonical_asset_id"]): item
+        for item in current_scan
+        if item.get("canonical_asset_id") is not None
     }
     next_state: dict[int, dict[str, Any]] = {}
     events: list[dict[str, Any]] = []
@@ -43,14 +45,15 @@ def reduce_temporal_state(
         seen_count = int(prior.get("seen_count", 0)) + 1
         flap_count = int(prior.get("flap_count", 0))
         previous_lifecycle_state = str(prior.get("lifecycle_state", "new"))
-        if previous_lifecycle_state == "silent":
-            flap_count += 1
-            lifecycle_state = "returned"
-        elif previous_lifecycle_state == "missing":
+        if previous_lifecycle_state in {"silent", "missing"}:
             flap_count += 1
             lifecycle_state = "returned"
         else:
-            lifecycle_state = previous_lifecycle_state if previous_lifecycle_state in {"new", "returned"} else "returned"
+            lifecycle_state = (
+                previous_lifecycle_state
+                if previous_lifecycle_state in {"new", "returned"}
+                else "returned"
+            )
 
         next_state[asset_id] = {
             "canonical_asset_id": asset_id,

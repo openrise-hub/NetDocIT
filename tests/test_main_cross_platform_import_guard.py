@@ -1,11 +1,20 @@
-import pathlib
+import importlib
+import sys
 import unittest
+from unittest.mock import patch
 
 
 class TestMainCrossPlatformImportGuard(unittest.TestCase):
-    def test_main_guards_msvcrt_import_for_non_windows(self):
-        source = (pathlib.Path(__file__).resolve().parent.parent / "src" / "main.py").read_text(encoding="utf-8")
-        self.assertIn("except ModuleNotFoundError", source)
+    @unittest.skipIf(sys.platform == "win32", "msvcrt is always present on Windows")
+    def test_cli_imports_and_polls_keys_without_msvcrt(self):
+        # A None entry makes `import msvcrt` raise ImportError, as on Linux/macOS.
+        with patch.dict(sys.modules, {"msvcrt": None}):
+            for name in ("src.main", "src.presentation.interactive"):
+                sys.modules.pop(name, None)
+            interactive = importlib.import_module("src.presentation.interactive")
+            importlib.import_module("src.main")
+
+        self.assertIsNone(interactive.read_key())
 
 
 if __name__ == "__main__":

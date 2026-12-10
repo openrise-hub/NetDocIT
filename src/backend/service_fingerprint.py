@@ -1,54 +1,46 @@
+"""Rank service hints from mixed evidence and decide whether one identity is certain."""
+
+from __future__ import annotations
+
 from collections import defaultdict
 from typing import Any
 
+from .evidence_model import ServiceCandidate
 
-def resolve_service_identity(evidence_items: list[dict[str, Any]]) -> dict[str, Any]:
+
+def _rank(evidence_items: list[dict[str, Any]]) -> list[ServiceCandidate]:
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in evidence_items:
         grouped[str(item.get("service_hint", "unknown"))].append(item)
-
-    ranked_candidates: list[dict[str, Any]] = []
-    for service_name, items in grouped.items():
-        evidence_count = len(items)
-        average_confidence = sum(float(item.get("confidence", 0.0)) for item in items) / evidence_count
-        ranked_candidates.append(
-            {
-                "service_name": service_name,
-                "confidence": average_confidence,
-                "evidence_count": evidence_count,
-            }
+    candidates = [
+        ServiceCandidate(
+            service_name=name,
+            confidence=sum(float(item.get("confidence", 0.0)) for item in items) / len(items),
+            evidence_count=len(items),
         )
+        for name, items in grouped.items()
+    ]
+    return sorted(candidates, key=lambda c: (-c.confidence, -c.evidence_count, c.service_name))
 
-    ranked_candidates.sort(key=lambda item: (-float(item["confidence"]), -int(item["evidence_count"]), str(item["service_name"])))
 
-    if len(ranked_candidates) != 1:
-        best_candidate = ranked_candidates[0] if ranked_candidates else {"service_name": "unknown", "confidence": 0.0, "evidence_count": 0}
+def resolve_service_identity(evidence_items: list[dict[str, Any]]) -> dict[str, Any]:
+    ranked = _rank(evidence_items)
+    ranked_dicts = [candidate.as_dict() for candidate in ranked]
+
+    if len(ranked) != 1:
         return {
             "display_name": "unknown",
             "state": "ambiguous",
-            "confidence": float(best_candidate["confidence"]),
-            "candidates": [candidate["service_name"] for candidate in ranked_candidates],
-            "ranked_candidates": ranked_candidates,
+            "confidence": ranked[0].confidence if ranked else 0.0,
+            "candidates": [candidate.service_name for candidate in ranked],
+            "ranked_candidates": ranked_dicts,
         }
 
-    best_candidate = ranked_candidates[0]
-    service_name = str(best_candidate["service_name"])
-    confidence = float(best_candidate["confidence"])
-    evidence_count = int(best_candidate["evidence_count"])
-
-    if confidence >= 0.8 and evidence_count >= 2:
-        return {
-            "display_name": service_name,
-            "state": "known",
-            "confidence": confidence,
-            "candidates": [service_name],
-            "ranked_candidates": ranked_candidates,
-        }
-
+    best = ranked[0]
     return {
-        "display_name": "unknown",
-        "state": "ambiguous",
-        "confidence": confidence,
-        "candidates": [service_name],
-        "ranked_candidates": ranked_candidates,
+        "display_name": best.display_name(),
+        "state": "known" if best.is_promotable() else "ambiguous",
+        "confidence": best.confidence,
+        "candidates": [best.service_name],
+        "ranked_candidates": ranked_dicts,
     }

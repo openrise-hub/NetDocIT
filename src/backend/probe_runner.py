@@ -1,66 +1,56 @@
+"""Run one probe function per target with a per-call timeout and bounded retries."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import concurrent.futures
-from typing import Iterable, Callable, Any, List
+
+from .json_types import JsonDict, as_dict_list
+
+logger = logging.getLogger(__name__)
+
+ProbeFn = Callable[[object, object], object]
 
 
 class ProbeTaskRunner:
-    def __init__(self, max_workers: int = 4, timeout: int = 5, retries: int = 1):
+    def __init__(self, max_workers: int = 4, timeout: int = 5, retries: int = 1) -> None:
         self.max_workers = max_workers
         self.timeout = timeout
         self.retries = retries
 
-    def _call_probe_once(self, probe_fn: Callable[[Any, Any], List[dict]], target, context):
-        return probe_fn(target, context)
+    def _attempt(self, probe_fn: ProbeFn, target: object, context: object) -> list[JsonDict]:
+        with ThreadPoolExecutor(max_workers=1) as single:
+            result = single.submit(probe_fn, target, context).result(timeout=self.timeout)
+        return as_dict_list(result) if isinstance(result, list) else []
 
-    def run(self, targets: Iterable, probe_fn: Callable[[Any, Any], List[dict]], context=None):
-        results = []
+    def _run_target(self, probe_fn: ProbeFn, target: object, context: object) -> list[JsonDict]:
+        """Probe one target; after the last failed attempt return an error placeholder."""
+        last_error: Exception | None = None
+        for attempt in range(self.retries + 1):
+            try:
+                results = self._attempt(probe_fn, target, context)
+            except Exception as exc:
+                logger.debug("probe attempt %d for %r failed", attempt + 1, target, exc_info=True)
+                last_error = exc
+                continue
+            if attempt > 0:
+                for result in results:
+                    result.setdefault("retry_attempts", attempt)
+            return results
+        return [
+            {
+                "target": target,
+                "error": str(last_error) if last_error is not None else "unknown",
+                "retry_attempts": self.retries,
+            }
+        ]
 
-        def worker_call(t):
-            attempts = 0
-            last_exc = None
-            while attempts <= self.retries:
-                attempts += 1
-                try:
-                    with ThreadPoolExecutor(max_workers=1) as exec_once:
-                        fut = exec_once.submit(self._call_probe_once, probe_fn, t, context)
-                        res = fut.result(timeout=self.timeout)
-                    # normalize
-                    if res is None:
-                        res_list = []
-                    elif isinstance(res, list):
-                        res_list = res
-                    else:
-                        res_list = []
-
-                    # annotate retry attempts when > 1
-                    if attempts - 1 > 0:
-                        for r in res_list:
-                            if isinstance(r, dict):
-                                r.setdefault("retry_attempts", attempts - 1)
-                    return res_list
-                except concurrent.futures.TimeoutError as te:
-                    last_exc = te
-                    # retry loop continues
-                    continue
-                except Exception as e:
-                    last_exc = e
-                    # retry loop continues
-                    continue
-
-            # All retries exhausted, return an error placeholder
-            err = {"target": t, "error": str(last_exc) if last_exc is not None else "unknown", "retry_attempts": self.retries}
-            return [err]
-
+    def run(
+        self, targets: Iterable[object], probe_fn: ProbeFn, context: object = None
+    ) -> list[JsonDict]:
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            future_map = {executor.submit(worker_call, t): t for t in targets}
-            for fut in as_completed(future_map):
-                try:
-                    r = fut.result()
-                    if isinstance(r, list):
-                        results.extend(r)
-                except Exception:
-                    # protect runner from unexpected errors
-                    t = future_map.get(fut)
-                    results.append({"target": t, "error": "worker-failure"})
-
-        return results
+            futures = [
+                executor.submit(self._run_target, probe_fn, target, context) for target in targets
+            ]
+            return [result for future in as_completed(futures) for result in future.result()]

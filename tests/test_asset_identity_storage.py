@@ -21,7 +21,12 @@ class TestAssetIdentityStorage(unittest.TestCase):
     def test_identity_tables_exist(self):
         with database.get_db_connection() as conn:
             cursor = conn.cursor()
-            for table_name in ("canonical_assets", "asset_aliases", "asset_sightings", "identity_conflicts"):
+            for table_name in (
+                "canonical_assets",
+                "asset_aliases",
+                "asset_sightings",
+                "identity_conflicts",
+            ):
                 cursor.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
                     (table_name,),

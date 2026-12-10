@@ -25,17 +25,18 @@ class TestDiscoveryScopePolicy(unittest.TestCase):
                 max_concurrency=4,
             )
 
-            with patch.object(discovery, "load_scope_policy", return_value=policy), \
-                 patch.object(discovery, "clear_interfaces"), \
-                 patch.object(discovery, "clear_routes"), \
-                 patch.object(discovery, "save_interface"), \
-                 patch.object(discovery, "save_route"), \
-                 patch.object(discovery, "get_active_interfaces", return_value=[]), \
-                 patch.object(discovery, "get_routing_table", return_value=[]), \
-                 patch.object(discovery, "get_subnets", return_value=["10.0.1.0/24"]), \
-                 patch.object(discovery, "report_readiness") as report_readiness, \
-                 patch.object(discovery, "run_ps_script") as run_ps_script:
-
+            with (
+                patch.object(discovery, "load_scope_policy", return_value=policy),
+                patch.object(discovery, "clear_interfaces"),
+                patch.object(discovery, "clear_routes"),
+                patch.object(discovery, "save_interface"),
+                patch.object(discovery, "save_route"),
+                patch.object(discovery, "get_active_interfaces", return_value=[]),
+                patch.object(discovery, "get_routing_table", return_value=[]),
+                patch.object(discovery, "get_subnets", return_value=["10.0.1.0/24"]),
+                patch.object(discovery, "report_readiness") as report_readiness,
+                patch.object(discovery, "run_ps_script") as run_ps_script,
+            ):
                 result = discovery.discover_all(scan_profile="safe", script_timeout_seconds=None)
 
                 self.assertEqual(result["scan_completion_state"], "blocked")
@@ -62,29 +63,36 @@ class TestDiscoveryScopePolicy(unittest.TestCase):
                 max_concurrency=6,
             )
 
-            with patch.object(discovery, "load_scope_policy", return_value=policy), \
-                 patch.object(discovery, "clear_interfaces"), \
-                 patch.object(discovery, "clear_routes"), \
-                 patch.object(discovery, "save_interface"), \
-                 patch.object(discovery, "save_route"), \
-                 patch.object(discovery, "get_active_interfaces", return_value=[]), \
-                 patch.object(discovery, "get_routing_table", return_value=[]), \
-                 patch.object(discovery, "get_subnets", return_value=[]), \
-                 patch.object(discovery, "report_readiness", return_value={
-                     "subnets": [],
-                     "new": [],
-                     "missing": [],
-                     "priorities": {"high": [], "medium": [], "low": []},
-                     "gateways": [],
-                 }), \
-                 patch.object(discovery, "run_ps_script", return_value=[]):
-
+            with (
+                patch.object(discovery, "load_scope_policy", return_value=policy),
+                patch.object(discovery, "clear_interfaces"),
+                patch.object(discovery, "clear_routes"),
+                patch.object(discovery, "save_interface"),
+                patch.object(discovery, "save_route"),
+                patch.object(discovery, "get_active_interfaces", return_value=[]),
+                patch.object(discovery, "get_routing_table", return_value=[]),
+                patch.object(discovery, "get_subnets", return_value=[]),
+                patch.object(
+                    discovery,
+                    "report_readiness",
+                    return_value={
+                        "subnets": [],
+                        "new": [],
+                        "missing": [],
+                        "priorities": {"high": [], "medium": [], "low": []},
+                        "gateways": [],
+                    },
+                ),
+                patch.object(discovery, "run_ps_script", return_value=[]),
+            ):
                 result = discovery.discover_all(scan_profile="safe", script_timeout_seconds=None)
 
                 self.assertEqual(result["scan_completion_state"], "completed")
                 self.assertEqual(result["scope_policy"]["max_packets_per_second"], 120)
                 self.assertTrue(result["scope_policy_decision"]["allowed"])
-                self.assertEqual(result["scope_policy_decision"]["effective_limits"]["max_concurrency"], 6)
+                self.assertEqual(
+                    result["scope_policy_decision"]["effective_limits"]["max_concurrency"], 6
+                )
 
 
 if __name__ == "__main__":

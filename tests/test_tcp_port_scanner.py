@@ -1,19 +1,17 @@
-import socket
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-from src.backend.transports.tcp_scan import (
-    _connect_port,
-    TcpPortScanner,
-    DEFAULT_PORTS,
-    DEFAULT_TIMEOUT_S,
-)
 from src.backend.transports.fingerprint import (
     PORT_SERVICE_MAP,
-    identify_service,
-    classify_host_services,
-    build_service_summary,
     _match_from_banner,
+    build_service_summary,
+    classify_host_services,
+    identify_service,
+)
+from src.backend.transports.tcp_scan import (
+    DEFAULT_PORTS,
+    TcpPortScanner,
+    _connect_port,
 )
 
 
@@ -47,14 +45,14 @@ class TestConnectPort(unittest.TestCase):
 
     @patch("src.backend.transports.tcp_scan.socket.create_connection")
     def test_timeout_returns_open_false(self, mock_connect):
-        mock_connect.side_effect = socket.timeout("timed out")
+        mock_connect.side_effect = TimeoutError("timed out")
         result = _connect_port("10.0.0.1", 80, 0.05)
         self.assertFalse(result["open"])
 
     @patch("src.backend.transports.tcp_scan.socket.create_connection")
     def test_empty_banner_when_nothing_received(self, mock_connect):
         mock_sock = MagicMock()
-        mock_sock.recv.side_effect = socket.timeout("no data")
+        mock_sock.recv.side_effect = TimeoutError("no data")
         mock_connect.return_value.__enter__.return_value = mock_sock
         result = _connect_port("192.168.0.1", 3389, 0.2)
         self.assertTrue(result["open"])
@@ -179,8 +177,7 @@ class TestMatchFromBanner(unittest.TestCase):
 class TestFingerprintModuleImports(unittest.TestCase):
     def test_port_service_map_completeness(self):
         for port in DEFAULT_PORTS:
-            self.assertIn(port, PORT_SERVICE_MAP,
-                          f"port {port} has no service mapping")
+            self.assertIn(port, PORT_SERVICE_MAP, f"port {port} has no service mapping")
 
     def test_identify_service_returns_all_required_keys(self):
         result = identify_service(80, "HTTP/1.0 200 OK", rtt_ms=2.5)

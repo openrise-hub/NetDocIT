@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
+
+_BUSINESS_HOURS_START = 8
+_BUSINESS_HOURS_END = 18
 
 
 @dataclass(frozen=True)
@@ -19,13 +23,8 @@ def resolve_safety_profile(scan_profile: str, current_hour: int | None = None) -
     if normalized not in {"safe", "balanced", "aggressive"}:
         normalized = "safe"
 
-    hour = current_hour
-    if hour is None:
-        import time
-
-        hour = time.localtime().tm_hour
-
-    is_business_hours = 8 <= int(hour) < 18
+    hour = time.localtime().tm_hour if current_hour is None else current_hour
+    is_business_hours = _BUSINESS_HOURS_START <= int(hour) < _BUSINESS_HOURS_END
     time_window = "business-hours" if is_business_hours else "off-hours"
 
     if normalized == "aggressive":

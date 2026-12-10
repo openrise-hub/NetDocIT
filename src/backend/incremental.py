@@ -14,9 +14,13 @@ ICMP probing is not skipped — raw sockets make it fast regardless.
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from typing import Any
 
 from .database import get_db_connection
+
+_STABLE_MIN_SIGHTINGS = 2
 
 
 def _get_known_ips() -> dict[str, dict[str, Any]]:
@@ -25,8 +29,6 @@ def _get_known_ips() -> dict[str, dict[str, Any]]:
     Returns ``{ip: {lifecycle_state, seen_count, flap_count, canonical_asset_id}}``.
     On a fresh database (tables not yet created) returns an empty dict.
     """
-    import sqlite3
-
     with get_db_connection() as conn:
         try:
             cursor = conn.cursor()
@@ -63,7 +65,7 @@ def is_stable(state: dict[str, Any]) -> bool:
         return False
     seen = int(state.get("seen_count", 0) or 0)
     flaps = int(state.get("flap_count", 0) or 0)
-    return seen >= 2 and flaps == 0
+    return seen >= _STABLE_MIN_SIGHTINGS and flaps == 0
 
 
 def split_targets(found_ips: list[str]) -> tuple[list[str], list[str]]:
@@ -88,24 +90,21 @@ def get_cached_host_data(ips: list[str]) -> list[dict[str, Any]]:
 
     On a fresh database (tables not yet created) returns an empty list.
     """
-    import sqlite3
-
     if not ips:
         return []
-    placeholders = ",".join("?" for _ in ips)
     with get_db_connection() as conn:
         try:
             cursor = conn.cursor()
             cursor.execute(
-                f"""
+                """
                 SELECT s.ip, s.mac, s.hostname, a.primary_vendor, s.vendor
                 FROM asset_sightings s
                 JOIN canonical_assets a ON a.id = s.canonical_asset_id
-                WHERE s.ip IN ({placeholders})
+                WHERE s.ip IN (SELECT value FROM json_each(?))
                   AND s.hostname IS NOT NULL
                 ORDER BY s.id DESC
                 """,
-                ips,
+                (json.dumps(ips),),
             )
         except sqlite3.OperationalError:
             return []
@@ -115,12 +114,13 @@ def get_cached_host_data(ips: list[str]) -> list[dict[str, Any]]:
             if ip in seen:
                 continue
             seen.add(ip)
-            results.append({
-                "ip": ip,
-                "mac": mac,
-                "hostname": hostname,
-                "os": "Windows (cached)",
-                "vendor": primary_vendor or vendor or "Unknown (cached)",
-            })
+            results.append(
+                {
+                    "ip": ip,
+                    "mac": mac,
+                    "hostname": hostname,
+                    "os": "Windows (cached)",
+                    "vendor": primary_vendor or vendor or "Unknown (cached)",
+                }
+            )
         return results
-

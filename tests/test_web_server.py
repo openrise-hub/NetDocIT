@@ -1,9 +1,9 @@
 import io
 import json
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-from src.presentation.web.server import _Handler, _scan_state, _scan_lock
+from src.presentation.web.server import _Handler, _scan_lock, _scan_state
 
 
 def _make_handler(path: str = "/", method: str = "GET", body: bytes | None = None):
@@ -156,8 +156,17 @@ class TestNotFound(unittest.TestCase):
 
 class TestScanStateFields(unittest.TestCase):
     def test_scan_state_has_required_fields(self):
-        expected = {"running", "phase", "found", "enriched", "started_at",
-                    "finished_at", "error", "devices", "summary"}
+        expected = {
+            "running",
+            "phase",
+            "found",
+            "enriched",
+            "started_at",
+            "finished_at",
+            "error",
+            "devices",
+            "summary",
+        }
         with _scan_lock:
             keys = set(_scan_state.keys())
         self.assertTrue(expected.issubset(keys))

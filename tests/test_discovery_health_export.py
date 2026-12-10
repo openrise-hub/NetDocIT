@@ -1,5 +1,5 @@
-import os
 import json
+
 from src.presentation.exporter import MarkdownGenerator
 
 
@@ -22,8 +22,8 @@ def test_export_includes_health(tmp_path):
     assert "5.2.0" in content
     start = content.find('<script id="health-data" type="application/json">')
     assert start != -1, "health JSON script tag missing"
-    start2 = content.find('>', start) + 1
-    end = content.find('</script>', start2)
+    start2 = content.find(">", start) + 1
+    end = content.find("</script>", start2)
     json_text = content[start2:end].strip()
     parsed = json.loads(json_text)
     assert parsed["health_schema_version"] == "5.2.0"

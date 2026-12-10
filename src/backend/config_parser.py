@@ -1,50 +1,36 @@
-import ipaddress
+"""Supplemental JSON configuration (``data/config.json``) and the scope policy built from it."""
+
+from __future__ import annotations
+
 import json
 import os
 from functools import lru_cache
+from pathlib import Path
 
-from .safety_policy import ScopePolicy
+from .json_types import JsonDict
 from .runtime_paths import resource_path, runtime_path
+from .safety_policy import ScopePolicy
 
-def validate_config(config):
-    errors = []
-    
-    # Validate subnet_tags CIDRs
-    for subnet in config.get("subnet_tags", {}):
-        try:
-            ipaddress.ip_network(subnet, strict=False)
-        except ValueError:
-            errors.append(f"Invalid subnet CIDR: {subnet}")
-            
-    return errors
 
 @lru_cache(maxsize=1)
-def load_config(config_path=None):
-    """
-    Loads the configuration.
-    Returns an empty dictionary if the file is missing or unreadable.
-    """
-    candidate_paths = []
-    if config_path is not None:
-        candidate_paths.append(config_path)
-    candidate_paths.extend([
-        runtime_path("data", "config.json"),
-        resource_path("data", "config.json"),
-    ])
-    
-    for candidate in candidate_paths:
+def load_config(config_path: str | Path | None = None) -> JsonDict:
+    """Load the first existing config file; empty when missing or unreadable."""
+    candidates = [] if config_path is None else [Path(config_path)]
+    candidates += [runtime_path("data", "config.json"), resource_path("data", "config.json")]
+
+    for candidate in candidates:
         if not os.path.exists(candidate):
             continue
         try:
-            with open(candidate, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (json.JSONDecodeError, IOError):
+            with open(candidate, encoding="utf-8") as handle:
+                loaded = json.load(handle)
+        except (OSError, json.JSONDecodeError):
             return {}
-
+        return loaded if isinstance(loaded, dict) else {}
     return {}
 
 
-def load_scope_policy(config=None):
+def load_scope_policy(config: object = None) -> ScopePolicy:
     policy = config.get("scope_policy", {}) if isinstance(config, dict) else {}
     return ScopePolicy(
         allow_subnets=frozenset(policy.get("allow_subnets", [])),
@@ -55,16 +41,3 @@ def load_scope_policy(config=None):
         max_packets_per_second=policy.get("max_packets_per_second"),
         max_concurrency=policy.get("max_concurrency"),
     )
-
-if __name__ == "__main__":
-    print("Testing Supplemental Config Loader...")
-    config = load_config()
-    
-    print("\nLoaded Credentials (SNMP):")
-    print(config.get("credentials", {}).get("snmp", []))
-    
-    print("\nSubnet Tags Mapping:")
-    print(config.get("subnet_tags", {}))
-    
-    print("\nScan Exclusions:")
-    print(config.get("exclusions", []))

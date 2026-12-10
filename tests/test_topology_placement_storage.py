@@ -29,5 +29,5 @@ class TestTopologyPlacementStorage(unittest.TestCase):
                 self.assertIsNotNone(cursor.fetchone())
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()
