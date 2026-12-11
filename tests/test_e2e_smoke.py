@@ -14,6 +14,10 @@ class TestEndToEndSmoke(unittest.TestCase):
         from src.backend.database import init_db
 
         init_db()
+        # Tests that disable raw sockets expect the mocked `ping` path, never real ICMP.
+        dgram = patch("src.backend.transports.icmp._dgram_socket_available", return_value=False)
+        dgram.start()
+        self.addCleanup(dgram.stop)
 
     @patch("src.backend.discovery.scan_appliances")
     @patch("src.backend.transports.icmp._raw_socket_available")
