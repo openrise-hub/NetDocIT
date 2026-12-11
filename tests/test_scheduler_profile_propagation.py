@@ -40,6 +40,7 @@ class TestSchedulerProfilePropagation(unittest.TestCase):
         app_main = self._load_main_module()
 
         with (
+            patch.object(app_main, "host_os", return_value="windows"),
             patch.object(app_main, "is_admin", return_value=True),
             patch("subprocess.run") as mock_run,
         ):
@@ -47,7 +48,7 @@ class TestSchedulerProfilePropagation(unittest.TestCase):
 
             result = app_main.install_scheduler("08:30", profile="safe")
 
-            self.assertTrue(result)
+            self.assertEqual(result, "task-scheduler")
             args = mock_run.call_args.args[0]
             joined = " ".join(args)
             self.assertIn("--profile safe", joined)
@@ -56,7 +57,9 @@ class TestSchedulerProfilePropagation(unittest.TestCase):
     def test_schedule_command_forwards_profile_to_scheduler(self, _mock_init_db):
         app_main = self._load_main_module()
 
-        with patch.object(app_main, "install_scheduler", return_value=True) as mock_install:
+        with patch.object(
+            app_main, "install_scheduler", return_value="task-scheduler"
+        ) as mock_install:
             with patch("sys.argv", ["netdocit", "schedule", "09:15", "--profile", "aggressive"]):
                 app_main.main()
 

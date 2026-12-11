@@ -6,10 +6,12 @@ import argparse
 import ctypes
 import logging
 import os
+import shutil
 import sqlite3
 import subprocess
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 import rich.live
@@ -17,7 +19,7 @@ from rich.console import Console
 from rich.table import Table
 from typing_extensions import assert_never
 
-from .backend import database
+from .backend import database, linux_scheduler
 from .backend.database import (
     add_log_entry,
     clear_logs,
@@ -29,6 +31,7 @@ from .backend.database import (
     get_logs,
 )
 from .backend.discovery import discover_all
+from .backend.host_os import host_os
 from .backend.ingestion import ingest_live_data
 from .backend.json_types import JsonDict
 from .backend.runtime_paths import runtime_path
@@ -42,7 +45,8 @@ __version__ = "0.1.0"
 
 logger = logging.getLogger(__name__)
 
-SchedulerResult = bool | Literal["E_ADMIN"]
+# Where the daily job was registered, or why it was not.
+SchedulerResult = Literal["task-scheduler", "systemd", "cron", "E_ADMIN", "failed"]
 
 _SCHEDULED_TASK_NAME = "NetDocIT-DailyDiscovery"
 _DEFAULT_SCHEDULE_TIME = "08:00"
@@ -289,12 +293,24 @@ def install_scheduler(
     profile: str = "safe",
     timeout_seconds: float | None = None,
 ) -> SchedulerResult:
-    """Register a daily Windows Task Scheduler job; ``"E_ADMIN"`` when not elevated."""
+    """Register a daily scan: Task Scheduler on Windows, systemd timer or cron on Linux."""
+    arguments = ["run", "netdocit", "scan", "--quiet", "--profile", profile]
+    if timeout_seconds is not None:
+        arguments += ["--timeout", f"{timeout_seconds:g}"]
+    platform = host_os()
+    if platform == "linux":
+        # Scheduled jobs get a minimal PATH, so pin the uv binary found now.
+        uv = shutil.which("uv") or "uv"
+        return linux_scheduler.install(time_str, Path.cwd(), [uv, *arguments])
+    if platform == "windows":
+        return _install_windows_task(time_str, " ".join(["uv", *arguments]))
+    return "failed"
+
+
+def _install_windows_task(time_str: str, command: str) -> SchedulerResult:
+    """Daily Windows Task Scheduler job; ``"E_ADMIN"`` when not elevated."""
     if not is_admin():
         return "E_ADMIN"
-    command = f"uv run netdocit scan --quiet --profile {profile}"
-    if timeout_seconds is not None:
-        command += f" --timeout {timeout_seconds:g}"
     task = f'cmd /c "cd /d {os.getcwd()} && {command}"'
     try:
         subprocess.run(
@@ -315,8 +331,8 @@ def install_scheduler(
             capture_output=True,
         )
     except (subprocess.CalledProcessError, FileNotFoundError):
-        return False
-    return True
+        return "failed"
+    return "task-scheduler"
 
 
 # ---- command handlers ---------------------------------------------------------------
@@ -398,14 +414,28 @@ def _run_schedule(schedule_time: str, args: argparse.Namespace) -> None:
         result = install_scheduler(
             schedule_time, profile=args.profile, timeout_seconds=args.timeout
         )
-    if result is True:
+    if result == "task-scheduler":
         _say(f"\nSuccess: Daily {schedule_time} scan registered in Windows Task Scheduler.")
+    elif result == "systemd":
+        _say(
+            f"\nSuccess: Daily {schedule_time} scan registered as systemd user timer "
+            f"{linux_scheduler.UNIT_NAME}.timer."
+        )
+        if not linux_scheduler.linger_enabled():
+            _say(
+                "Note: it only runs while you are logged in. "
+                "Run `loginctl enable-linger` to run it without a session."
+            )
+    elif result == "cron":
+        _say(f"\nSuccess: Daily {schedule_time} scan registered in your crontab.")
     elif result == "E_ADMIN":
         _say(
             "\n[BOLD RED]ACCESS DENIED:[/BOLD RED] You must run this command from an Administrator terminal (Elevated) to register a background task."
         )
-    else:
+    elif result == "failed":
         _say("\nError: Failed to register task. Check your permissions or system configuration.")
+    else:
+        assert_never(result)
 
 
 def _dispatch(command: Command, args: argparse.Namespace) -> None:

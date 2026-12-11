@@ -72,6 +72,7 @@ max-nested-blocks = 3
 # These modules drive OS networking/clipboard tools by name with list arguments (never a shell).
 "src/backend/scanner.py" = ["S603", "S607"]
 "src/backend/linux_net.py" = ["S603", "S607"]
+"src/backend/linux_scheduler.py" = ["S603", "S607"]
 "src/backend/transports/icmp.py" = ["S603", "S607"]
 "src/presentation/clipboard.py" = ["S603", "S607"]
 
