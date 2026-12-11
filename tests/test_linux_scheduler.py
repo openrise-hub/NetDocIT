@@ -3,13 +3,13 @@
 import subprocess
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
 from src.backend import linux_scheduler as ls
 
 ARGV = ["/home/user/.local/bin/uv", "run", "netdocit", "scan", "--quiet", "--profile", "safe"]
-WORKDIR = Path("/home/user/NetDocIT")
+WORKDIR = PurePosixPath("/home/user/NetDocIT")
 
 
 def _done(returncode=0, stdout="", stderr=""):
@@ -40,7 +40,7 @@ class TestSystemdUnits(unittest.TestCase):
         )
 
     def test_service_quotes_spaces_and_escapes_specifiers(self):
-        unit = ls.service_unit(Path("/srv/my 100% dir"), ["/opt/u v/uv", 'say "$HOME"'])
+        unit = ls.service_unit(PurePosixPath("/srv/my 100% dir"), ["/opt/u v/uv", 'say "$HOME"'])
         self.assertIn("WorkingDirectory=/srv/my 100%% dir\n", unit)
         self.assertIn('ExecStart="/opt/u v/uv" "say \\"$$HOME\\""\n', unit)
 
@@ -60,7 +60,7 @@ class TestCrontab(unittest.TestCase):
         )
 
     def test_line_quotes_paths_and_escapes_percent(self):
-        line = ls.cron_line(0, 0, Path("/srv/my 100% dir"), ["uv"])
+        line = ls.cron_line(0, 0, PurePosixPath("/srv/my 100% dir"), ["uv"])
         self.assertIn("cd '/srv/my 100\\% dir' && uv", line)
 
     def test_merge_replaces_previous_entry_and_keeps_other_jobs(self):

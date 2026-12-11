@@ -12,7 +12,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Literal
 
 UNIT_NAME = "netdocit-scan"
@@ -47,7 +47,7 @@ def _systemd_quote(arg: str) -> str:
     return f'"{escaped}"'
 
 
-def service_unit(working_dir: Path, argv: list[str]) -> str:
+def service_unit(working_dir: PurePath, argv: list[str]) -> str:
     exec_start = " ".join(_systemd_quote(arg) for arg in argv)
     return (
         "[Unit]\n"
@@ -74,7 +74,7 @@ def timer_unit(hour: int, minute: int) -> str:
     )
 
 
-def cron_line(hour: int, minute: int, working_dir: Path, argv: list[str]) -> str:
+def cron_line(hour: int, minute: int, working_dir: PurePath, argv: list[str]) -> str:
     command = f"cd {shlex.quote(str(working_dir))} && {shlex.join(argv)}"
     # cron turns an unescaped % into a newline.
     escaped = command.replace("%", _CRON_ESCAPED_PERCENT)
@@ -112,7 +112,7 @@ def _systemd_user_available() -> bool:
         return False
 
 
-def _install_systemd(hour: int, minute: int, working_dir: Path, argv: list[str]) -> bool:
+def _install_systemd(hour: int, minute: int, working_dir: PurePath, argv: list[str]) -> bool:
     unit_dir = _config_home() / "systemd" / "user"
     timer = f"{UNIT_NAME}.timer"
     try:
@@ -135,7 +135,7 @@ def _read_crontab() -> str:
     raise CrontabUnreadableError(listed.stderr.strip())
 
 
-def _install_cron(hour: int, minute: int, working_dir: Path, argv: list[str]) -> bool:
+def _install_cron(hour: int, minute: int, working_dir: PurePath, argv: list[str]) -> bool:
     if shutil.which("crontab") is None:
         return False
     try:
@@ -145,7 +145,7 @@ def _install_cron(hour: int, minute: int, working_dir: Path, argv: list[str]) ->
         return False
 
 
-def install(time_str: str, working_dir: Path, argv: list[str]) -> InstallResult:
+def install(time_str: str, working_dir: PurePath, argv: list[str]) -> InstallResult:
     """Register a daily run of *argv*; prefers systemd, falls back to the user's crontab."""
     parsed = parse_time(time_str)
     if parsed is None:
