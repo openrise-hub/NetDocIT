@@ -6,7 +6,6 @@ on:
       - "**"
   pull_request:
 
-# bash on every runner, so multi-line steps stop at the first failing command on Windows too.
 defaults:
   run:
     shell: bash

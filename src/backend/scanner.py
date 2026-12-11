@@ -1,22 +1,18 @@
-"""Discovery script runner (PowerShell on Windows, Python elsewhere) and the ARP-first ping sweep."""
+"""Discovery step dispatch (via the platform adapter) and the ARP-first ping sweep."""
 
 from __future__ import annotations
 
 import concurrent.futures
 import ipaddress
-import json
 import logging
-import os
 import re
 import socket
-import subprocess
 from collections.abc import Iterable, Sequence
 
-from . import linux_net
-from .host_os import host_os
+from . import platforms
 from .json_types import JsonDict
 from .netaddr import is_scannable_network, is_special_address
-from .runtime_paths import resource_path
+from .platforms import ScriptResult
 from .transports.icmp import IcmpScanner
 
 logger = logging.getLogger(__name__)
@@ -36,8 +32,6 @@ _TCP_FALLBACK_MAX_HOSTS = 128
 _TCP_FALLBACK_TIMEOUT_SECONDS = 0.3
 _ICMP_TIMEOUT_BOUNDS_MS = (150, 1000)
 
-ScriptResult = JsonDict | list[object]
-
 
 def get_scan_profile(name: str | None) -> dict[str, int]:
     if name is None:
@@ -48,54 +42,20 @@ def get_scan_profile(name: str | None) -> dict[str, int]:
 def run_ps_script(
     script_name: str, args: list[str] | None = None, timeout_seconds: float = 60
 ) -> ScriptResult:
-    """Run a bundled discovery script and return its JSON output.
+    """Run a discovery step by its script name and return its JSON output.
 
-    ``ping_sweep.ps1`` is always served by the portable Python sweep. On Linux the other
-    scripts are served by Python equivalents (``linux_net``). Failures come back as
-    ``{"error": ...}``; a timeout returns an empty list.
+    ``ping_sweep.ps1`` is the portable Python sweep. The other steps go to the platform
+    adapter. Failures come back as ``{"error": ...}``; a timeout returns an empty list.
     """
     if timeout_seconds <= 0:
         timeout_seconds = _DEFAULT_SCRIPT_TIMEOUT_SECONDS
     if script_name == "ping_sweep.ps1":
         return _guarded_ping_sweep(args or [], timeout_seconds)
-    if host_os() != "windows":
-        return _run_native_script(script_name, timeout_seconds)
-
-    return _run_powershell(script_name, args or [], timeout_seconds)
-
-
-def _run_powershell(script_name: str, args: list[str], timeout_seconds: float) -> ScriptResult:
-    script_path = resource_path("src", "backend", "scripts", script_name)
-    if not os.path.exists(script_path):
-        return {"error": f"Script not found: {script_name}"}
-
-    cmd = ["powershell.exe", "-ExecutionPolicy", "Bypass", "-File", str(script_path), *args]
-    try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=timeout_seconds
-        )
-    except subprocess.TimeoutExpired:
-        return []
-    except subprocess.CalledProcessError as exc:
-        return {"error": f"Script failed: {exc.stderr}"}
-    except OSError as exc:
-        return {"error": f"Could not start PowerShell: {exc}"}
-    try:
-        parsed: ScriptResult = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return {"error": "Script output was not valid JSON"}
-    return parsed
-
-
-def _run_native_script(script_name: str, timeout_seconds: float) -> ScriptResult:
-    """Python stand-ins for the PowerShell scripts on platforms without PowerShell."""
-    if host_os() != "linux":
-        return {"error": f"{script_name} is not supported on this platform"}
+    platform = platforms.current()
     if script_name == "env_discovery.ps1":
-        return linux_net.collect_environment(timeout_seconds)
+        return platform.collect_environment(timeout_seconds)
     if script_name == "host_enum.ps1":
-        # No credential-free CIM equivalent yet: behave like a run where no host answered.
-        return []
+        return platform.enumerate_hosts(args or [], timeout_seconds)
     return {"error": f"Script not found: {script_name}"}
 
 
@@ -151,17 +111,6 @@ def _parse_arp_line(line: str, networks: list[ipaddress.IPv4Network]) -> tuple[s
     return None
 
 
-def _arp_lines() -> list[str]:
-    """Neighbour table as text lines holding an IP and a MAC (``arp -a`` layout on Windows)."""
-    if host_os() == "linux":
-        return [f"{ip} {mac}" for ip, mac in linux_net.read_neighbors()]
-    try:
-        proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, check=True)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return str(proc.stdout).splitlines()
-
-
 def _parse_arp_table(subnet_list: Iterable[str] | None = None) -> dict[str, str]:
     """Parse the system neighbour (ARP) table into ``{ip: MAC}``.
 
@@ -169,7 +118,8 @@ def _parse_arp_table(subnet_list: Iterable[str] | None = None) -> dict[str, str]
     addresses inside those subnets are returned.
     """
     networks = _build_subnet_networks(subnet_list)
-    entries = (_parse_arp_line(line, networks) for line in _arp_lines())
+    lines = platforms.current().neighbor_lines()
+    entries = (_parse_arp_line(line, networks) for line in lines)
     return dict(entry for entry in entries if entry)
 
 

@@ -13,21 +13,19 @@ import logging
 import subprocess
 from pathlib import Path
 
-from .json_types import JsonDict
-from .netaddr import DEFAULT_ROUTE_NETWORK
+from ..json_types import JsonDict
+from ..netaddr import DEFAULT_ROUTE_NETWORK
 
 logger = logging.getLogger(__name__)
 
 PROC_NET_ARP = Path("/proc/net/arp")
 _DEFAULT_ROUTE = ipaddress.IPv4Network((0, 0))
-# Get-NetRoute reports on-link routes with an all-zero next hop.
 _ON_LINK_GATEWAY = DEFAULT_ROUTE_NETWORK
-# Get-NetAdapter status names for the matching iproute2 operstate values.
 _STATUS_NAMES = {"UP": "Up", "DOWN": "Disconnected", "DORMANT": "Disconnected"}
 _ARP_FLAG_COMPLETE = 0x2
 _EMPTY_MAC = "00:00:00:00:00:00"
 _MAC_SEPARATORS = 5
-_PROC_ARP_MIN_FIELDS = 4  # IP address, HW type, flags, HW address
+_PROC_ARP_MIN_FIELDS = 4
 
 
 class IpCommandMissingError(RuntimeError):

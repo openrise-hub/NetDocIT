@@ -40,8 +40,8 @@ class TestSchedulerProfilePropagation(unittest.TestCase):
         app_main = self._load_main_module()
 
         with (
-            patch.object(app_main, "host_os", return_value="windows"),
-            patch.object(app_main, "is_admin", return_value=True),
+            patch("src.backend.platforms.host_os", return_value="windows"),
+            patch("src.backend.platforms.windows.is_admin", return_value=True),
             patch("subprocess.run") as mock_run,
         ):
             mock_run.return_value = MagicMock()

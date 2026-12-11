@@ -6,13 +6,15 @@ import subprocess
 import unittest
 from unittest.mock import MagicMock, patch
 
+from src.backend.platforms.linux import LinuxPlatform
+from src.backend.platforms.unsupported import UnsupportedPlatform
+from src.backend.platforms.windows import WindowsPlatform
 from src.backend.transports import icmp
 from src.backend.transports.icmp import (
     ICMP_ECHO_REPLY,
     IcmpScanner,
     _checksum,
     _parse_reply,
-    _ping_command,
     _subprocess_ping,
 )
 
@@ -72,19 +74,19 @@ class TestTransportSelection(unittest.TestCase):
 
 class TestDgramSocketAvailable(unittest.TestCase):
     @patch("src.backend.transports.icmp.socket.socket")
-    @patch("src.backend.transports.icmp.host_os", return_value="windows")
+    @patch("src.backend.platforms.host_os", return_value="windows")
     def test_never_on_windows(self, _os, mock_socket):
         self.assertFalse(icmp._dgram_socket_available())
         mock_socket.assert_not_called()
 
     @patch("src.backend.transports.icmp.socket.socket")
-    @patch("src.backend.transports.icmp.host_os", return_value="linux")
+    @patch("src.backend.platforms.host_os", return_value="linux")
     def test_linux_opens_an_icmp_datagram_socket(self, _os, mock_socket):
         self.assertTrue(icmp._dgram_socket_available())
         mock_socket.assert_called_once_with(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
 
     @patch("src.backend.transports.icmp.socket.socket", side_effect=PermissionError("denied"))
-    @patch("src.backend.transports.icmp.host_os", return_value="linux")
+    @patch("src.backend.platforms.host_os", return_value="linux")
     def test_linux_outside_ping_group_range(self, _os, _socket):
         self.assertFalse(icmp._dgram_socket_available())
 
@@ -156,22 +158,30 @@ class TestSendEcho(unittest.TestCase):
 
 
 class TestPingCommand(unittest.TestCase):
-    @patch("src.backend.transports.icmp.host_os", return_value="windows")
-    def test_windows_uses_count_and_millisecond_timeout(self, _os):
+    def test_windows_uses_count_and_millisecond_timeout(self):
         self.assertEqual(
-            _ping_command("192.0.2.1", 500), ["ping", "-n", "1", "-w", "500", "192.0.2.1"]
+            WindowsPlatform().ping_command("192.0.2.1", 500),
+            ["ping", "-n", "1", "-w", "500", "192.0.2.1"],
         )
 
-    @patch("src.backend.transports.icmp.host_os", return_value="linux")
-    def test_linux_uses_count_and_whole_second_timeout(self, _os):
+    def test_linux_uses_count_and_whole_second_timeout(self):
         self.assertEqual(
-            _ping_command("192.0.2.1", 500), ["ping", "-c", "1", "-W", "1", "192.0.2.1"]
+            LinuxPlatform().ping_command("192.0.2.1", 500),
+            ["ping", "-c", "1", "-W", "1", "192.0.2.1"],
         )
-        self.assertEqual(_ping_command("192.0.2.1", 1500)[4], "2")
+        self.assertEqual(LinuxPlatform().ping_command("192.0.2.1", 1500)[4], "2")
 
-    @patch("src.backend.transports.icmp.host_os", return_value="other")
-    def test_other_platforms_rely_on_the_subprocess_timeout(self, _os):
-        self.assertEqual(_ping_command("192.0.2.1", 500), ["ping", "-c", "1", "192.0.2.1"])
+    def test_other_platforms_rely_on_the_subprocess_timeout(self):
+        self.assertEqual(
+            UnsupportedPlatform().ping_command("192.0.2.1", 500), ["ping", "-c", "1", "192.0.2.1"]
+        )
+
+    @patch("src.backend.platforms.host_os", return_value="linux")
+    @patch("src.backend.transports.icmp.subprocess.run")
+    def test_subprocess_ping_uses_the_platform_syntax(self, mock_run, _os):
+        mock_run.return_value.returncode = 0
+        _subprocess_ping("192.0.2.1", 500)
+        self.assertEqual(mock_run.call_args.args[0], ["ping", "-c", "1", "-W", "1", "192.0.2.1"])
 
     @patch("src.backend.transports.icmp.subprocess.run")
     def test_subprocess_ping_is_bounded_by_a_timeout(self, mock_run):

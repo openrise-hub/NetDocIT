@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from src.backend import linux_net, scanner
+from src.backend import scanner
+from src.backend.platforms import linux_net
 
 IP_ADDR = [
     {
@@ -201,7 +202,7 @@ def _completed(payload):
 
 
 class TestCollectEnvironment(unittest.TestCase):
-    @patch("src.backend.linux_net.subprocess.run")
+    @patch("src.backend.platforms.linux_net.subprocess.run")
     def test_runs_ip_addr_and_route(self, mock_run):
         mock_run.side_effect = [_completed(IP_ADDR), _completed(IP_ROUTE)]
 
@@ -215,37 +216,37 @@ class TestCollectEnvironment(unittest.TestCase):
         )
         self.assertEqual(mock_run.call_args.kwargs["timeout"], 7)
 
-    @patch("src.backend.linux_net.subprocess.run", side_effect=FileNotFoundError("ip"))
+    @patch("src.backend.platforms.linux_net.subprocess.run", side_effect=FileNotFoundError("ip"))
     def test_missing_ip_command_is_an_error_payload(self, _run):
         self.assertIn("not found", linux_net.collect_environment(5)["error"])
 
     @patch(
-        "src.backend.linux_net.subprocess.run",
+        "src.backend.platforms.linux_net.subprocess.run",
         side_effect=subprocess.TimeoutExpired(cmd="ip", timeout=5),
     )
     def test_timeout_returns_empty_environment(self, _run):
         self.assertEqual(linux_net.collect_environment(5), {"interfaces": [], "routes": []})
 
     @patch(
-        "src.backend.linux_net.subprocess.run",
+        "src.backend.platforms.linux_net.subprocess.run",
         side_effect=subprocess.CalledProcessError(1, "ip", stderr="boom"),
     )
     def test_command_failure_is_an_error_payload(self, _run):
         self.assertIn("boom", linux_net.collect_environment(5)["error"])
 
-    @patch("src.backend.linux_net.subprocess.run")
+    @patch("src.backend.platforms.linux_net.subprocess.run")
     def test_invalid_json_is_an_error_payload(self, mock_run):
         mock_run.return_value.stdout = "not json"
         self.assertIn("unusable", linux_net.collect_environment(5)["error"])
 
 
 class TestReadNeighbors(unittest.TestCase):
-    @patch("src.backend.linux_net.subprocess.run")
+    @patch("src.backend.platforms.linux_net.subprocess.run")
     def test_prefers_ip_neigh(self, mock_run):
         mock_run.return_value = _completed([{"dst": "192.0.2.1", "lladdr": "02:00:5e:10:00:aa"}])
         self.assertEqual(linux_net.read_neighbors(), [("192.0.2.1", "02:00:5e:10:00:aa")])
 
-    @patch("src.backend.linux_net.subprocess.run", side_effect=FileNotFoundError("ip"))
+    @patch("src.backend.platforms.linux_net.subprocess.run", side_effect=FileNotFoundError("ip"))
     def test_falls_back_to_proc_net_arp_when_ip_is_missing(self, _run):
         with tempfile.TemporaryDirectory() as tmp:
             arp = Path(tmp) / "arp"
@@ -257,7 +258,7 @@ class TestReadNeighbors(unittest.TestCase):
             with patch.object(linux_net, "PROC_NET_ARP", arp):
                 self.assertEqual(linux_net.read_neighbors(), [("192.0.2.1", "02:00:5e:10:00:aa")])
 
-    @patch("src.backend.linux_net.subprocess.run")
+    @patch("src.backend.platforms.linux_net.subprocess.run")
     def test_unusable_ip_output_does_not_read_the_real_table(self, mock_run):
         mock_run.return_value.stdout = "not json"
         with patch.object(linux_net, "PROC_NET_ARP", Path("/nonexistent/should-not-read")):
@@ -266,26 +267,30 @@ class TestReadNeighbors(unittest.TestCase):
 
 class TestScannerOnLinux(unittest.TestCase):
     def setUp(self):
-        patcher = patch("src.backend.scanner.host_os", return_value="linux")
+        patcher = patch("src.backend.platforms.host_os", return_value="linux")
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    @patch("src.backend.scanner.linux_net.collect_environment")
+    @patch("src.backend.platforms.linux_net.collect_environment")
     def test_env_discovery_is_served_without_powershell(self, mock_collect):
         mock_collect.return_value = {"interfaces": [], "routes": []}
-        with patch("src.backend.scanner.subprocess.run") as mock_run:
+        with patch("src.backend.platforms.windows.subprocess.run") as mock_run:
             result = scanner.run_ps_script("env_discovery.ps1", timeout_seconds=12)
         self.assertEqual(result, {"interfaces": [], "routes": []})
         mock_collect.assert_called_once_with(12)
         mock_run.assert_not_called()
 
-    def test_host_enum_reports_no_hosts(self):
-        self.assertEqual(scanner.run_ps_script("host_enum.ps1", args=["192.0.2.5"]), [])
+    @patch("src.backend.platforms.linux.remote_windows.identify_hosts")
+    def test_host_enum_probes_windows_hosts_without_powershell(self, mock_identify):
+        mock_identify.return_value = [{"ip": "192.0.2.5", "hostname": "PC-01"}]
+        result = scanner.run_ps_script("host_enum.ps1", args=["192.0.2.5"], timeout_seconds=9)
+        self.assertEqual(result, [{"ip": "192.0.2.5", "hostname": "PC-01"}])
+        mock_identify.assert_called_once_with(["192.0.2.5"], 9)
 
     def test_unknown_script_is_an_error(self):
         self.assertIn("error", scanner.run_ps_script("nope.ps1"))
 
-    @patch("src.backend.scanner.linux_net.read_neighbors")
+    @patch("src.backend.platforms.linux_net.read_neighbors")
     def test_arp_table_comes_from_the_neighbour_table(self, mock_neighbors):
         mock_neighbors.return_value = [
             ("192.0.2.1", "02:00:5e:10:00:aa"),
@@ -298,13 +303,16 @@ class TestScannerOnLinux(unittest.TestCase):
 
 
 class TestScannerOtherPlatforms(unittest.TestCase):
-    @patch("src.backend.scanner.host_os", return_value="other")
+    @patch("src.backend.platforms.host_os", return_value="other")
     def test_unsupported_platform_is_an_error_not_a_crash(self, _os):
         self.assertIn("not supported", scanner.run_ps_script("env_discovery.ps1")["error"])
 
-    @patch("src.backend.scanner.host_os", return_value="windows")
-    @patch("src.backend.scanner.os.path.exists", return_value=True)
-    @patch("src.backend.scanner.subprocess.run", side_effect=FileNotFoundError("powershell.exe"))
+    @patch("src.backend.platforms.host_os", return_value="windows")
+    @patch("src.backend.platforms.windows.os.path.exists", return_value=True)
+    @patch(
+        "src.backend.platforms.windows.subprocess.run",
+        side_effect=FileNotFoundError("powershell.exe"),
+    )
     def test_missing_powershell_is_an_error_not_a_crash(self, _run, _exists, _os):
         self.assertIn("PowerShell", scanner.run_ps_script("env_discovery.ps1")["error"])
 

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
-from src.backend import linux_scheduler as ls
+from src.backend.platforms import linux_scheduler as ls
 
 ARGV = ["/home/user/.local/bin/uv", "run", "netdocit", "scan", "--quiet", "--profile", "safe"]
 WORKDIR = PurePosixPath("/home/user/NetDocIT")
@@ -169,9 +169,10 @@ class TestInstallSchedulerOnLinux(unittest.TestCase):
         from src import main as app_main
 
         with (
-            patch.object(app_main, "host_os", return_value="linux"),
-            patch.object(app_main.shutil, "which", return_value="/opt/uv"),
-            patch.object(app_main.linux_scheduler, "install", return_value="systemd") as install,
+            patch("src.backend.platforms.host_os", return_value="linux"),
+            patch("src.backend.platforms.linux.shutil.which", return_value="/opt/uv"),
+            patch.object(ls, "install", return_value="systemd") as install,
+            patch.object(ls, "linger_enabled", return_value=True),
         ):
             result = app_main.install_scheduler("09:15", profile="aggressive", timeout_seconds=30)
 
@@ -192,10 +193,20 @@ class TestInstallSchedulerOnLinux(unittest.TestCase):
             ],
         )
 
+    def test_timer_without_linger_is_reported_as_session_only(self):
+        from src import main as app_main
+
+        with (
+            patch("src.backend.platforms.host_os", return_value="linux"),
+            patch.object(ls, "install", return_value="systemd"),
+            patch.object(ls, "linger_enabled", return_value=False),
+        ):
+            self.assertEqual(app_main.install_scheduler("09:15"), "systemd-session")
+
     def test_unsupported_platform_fails_without_admin_prompt(self):
         from src import main as app_main
 
-        with patch.object(app_main, "host_os", return_value="other"):
+        with patch("src.backend.platforms.host_os", return_value="other"):
             self.assertEqual(app_main.install_scheduler("09:15"), "failed")
 
 

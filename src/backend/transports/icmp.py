@@ -12,7 +12,6 @@ for a /24 subnet). Transports, in order of preference:
 
 from __future__ import annotations
 
-import math
 import os
 import select
 import socket
@@ -22,7 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Literal
 
-from ..host_os import host_os
+from .. import platforms
 
 ICMP_ECHO_REQUEST = 8
 ICMP_ECHO_REPLY = 0
@@ -92,8 +91,8 @@ def _raw_socket_available() -> bool:
 
 
 def _dgram_socket_available() -> bool:
-    """Return *True* if Linux allows this user an unprivileged ICMP datagram socket."""
-    if host_os() != "linux":
+    """Return *True* if the OS allows this user an unprivileged ICMP datagram socket."""
+    if not platforms.current().unprivileged_icmp_sockets:
         return False
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP):
@@ -102,22 +101,11 @@ def _dgram_socket_available() -> bool:
         return False
 
 
-def _ping_command(ip: str, timeout_ms: int) -> list[str]:
-    """One-echo ``ping`` invocation in the local ``ping``'s syntax."""
-    if host_os() == "windows":
-        return ["ping", "-n", "1", "-w", str(int(timeout_ms)), ip]  # -w is milliseconds
-    if host_os() == "linux":
-        # iputils/busybox: -W is whole seconds.
-        return ["ping", "-c", "1", "-W", str(max(1, math.ceil(timeout_ms / 1000))), ip]
-    # Other ping implementations disagree on the -W unit; the subprocess timeout bounds it.
-    return ["ping", "-c", "1", ip]
-
-
 def _subprocess_ping(ip: str, timeout_ms: int) -> bool:
     """Single-host ICMP probe via OS ``ping`` command (slow fallback)."""
     try:
         completed = subprocess.run(
-            _ping_command(ip, timeout_ms),
+            platforms.current().ping_command(ip, timeout_ms),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
@@ -191,7 +179,6 @@ class IcmpScanner:
         try:
             sock = socket.socket(socket.AF_INET, kind, socket.IPPROTO_ICMP)
         except OSError:
-            # Permission changed since construction: drop to the next transport.
             if kind == socket.SOCK_RAW:
                 self._raw_ok = False
                 self._dgram_ok = _dgram_socket_available()

@@ -76,7 +76,6 @@ def timer_unit(hour: int, minute: int) -> str:
 
 def cron_line(hour: int, minute: int, working_dir: PurePath, argv: list[str]) -> str:
     command = f"cd {shlex.quote(str(working_dir))} && {shlex.join(argv)}"
-    # cron turns an unescaped % into a newline.
     escaped = command.replace("%", _CRON_ESCAPED_PERCENT)
     return f"{minute} {hour} * * * {escaped} {CRON_MARKER}"
 
@@ -131,7 +130,6 @@ def _read_crontab() -> str:
         return listed.stdout
     if "no crontab" in listed.stderr.lower():
         return ""
-    # Never overwrite a crontab we could not read.
     raise CrontabUnreadableError(listed.stderr.strip())
 
 
