@@ -5,6 +5,12 @@ from src.backend.scanner import run_ps_script
 
 
 class TestScannerTimeout(unittest.TestCase):
+    def setUp(self):
+        # These tests cover the Windows path (``arp -a`` text / PowerShell runner).
+        patcher = patch("src.backend.scanner.host_os", return_value="windows")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @patch("src.backend.scanner.json.loads", return_value=[])
     @patch("src.backend.scanner.subprocess.run")
     @patch("src.backend.scanner.os.path.exists", return_value=True)

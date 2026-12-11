@@ -5,6 +5,12 @@ from src.backend.scanner import _python_ping_sweep
 
 
 class TestScannerArpFirst(unittest.TestCase):
+    def setUp(self):
+        # These tests cover the Windows path (``arp -a`` text / PowerShell runner).
+        patcher = patch("src.backend.scanner.host_os", return_value="windows")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @patch("src.backend.scanner.IcmpScanner.batch_ping")
     @patch("src.backend.scanner.subprocess.run")
     def test_arp_table_filters_broadcast_entries(self, mock_run, mock_ping):

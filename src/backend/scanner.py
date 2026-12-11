@@ -1,4 +1,4 @@
-"""Discovery script runner and the ARP-first Python ping sweep."""
+"""Discovery script runner (PowerShell on Windows, Python elsewhere) and the ARP-first ping sweep."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ import socket
 import subprocess
 from collections.abc import Iterable, Sequence
 
+from . import linux_net
+from .host_os import host_os
 from .json_types import JsonDict
 from .netaddr import is_scannable_network, is_special_address
 from .runtime_paths import resource_path
@@ -48,19 +50,26 @@ def run_ps_script(
 ) -> ScriptResult:
     """Run a bundled discovery script and return its JSON output.
 
-    ``ping_sweep.ps1`` is served by the portable Python sweep instead of PowerShell.
-    Failures come back as ``{"error": ...}``; a timeout returns an empty list.
+    ``ping_sweep.ps1`` is always served by the portable Python sweep. On Linux the other
+    scripts are served by Python equivalents (``linux_net``). Failures come back as
+    ``{"error": ...}``; a timeout returns an empty list.
     """
     if timeout_seconds <= 0:
         timeout_seconds = _DEFAULT_SCRIPT_TIMEOUT_SECONDS
     if script_name == "ping_sweep.ps1":
         return _guarded_ping_sweep(args or [], timeout_seconds)
+    if host_os() != "windows":
+        return _run_native_script(script_name, timeout_seconds)
 
+    return _run_powershell(script_name, args or [], timeout_seconds)
+
+
+def _run_powershell(script_name: str, args: list[str], timeout_seconds: float) -> ScriptResult:
     script_path = resource_path("src", "backend", "scripts", script_name)
     if not os.path.exists(script_path):
         return {"error": f"Script not found: {script_name}"}
 
-    cmd = ["powershell.exe", "-ExecutionPolicy", "Bypass", "-File", str(script_path), *(args or [])]
+    cmd = ["powershell.exe", "-ExecutionPolicy", "Bypass", "-File", str(script_path), *args]
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, check=True, timeout=timeout_seconds
@@ -69,11 +78,25 @@ def run_ps_script(
         return []
     except subprocess.CalledProcessError as exc:
         return {"error": f"Script failed: {exc.stderr}"}
+    except OSError as exc:
+        return {"error": f"Could not start PowerShell: {exc}"}
     try:
         parsed: ScriptResult = json.loads(result.stdout)
     except json.JSONDecodeError:
         return {"error": "Script output was not valid JSON"}
     return parsed
+
+
+def _run_native_script(script_name: str, timeout_seconds: float) -> ScriptResult:
+    """Python stand-ins for the PowerShell scripts on platforms without PowerShell."""
+    if host_os() != "linux":
+        return {"error": f"{script_name} is not supported on this platform"}
+    if script_name == "env_discovery.ps1":
+        return linux_net.collect_environment(timeout_seconds)
+    if script_name == "host_enum.ps1":
+        # No credential-free CIM equivalent yet: behave like a run where no host answered.
+        return []
+    return {"error": f"Script not found: {script_name}"}
 
 
 def _guarded_ping_sweep(targets: list[str], timeout_seconds: float) -> ScriptResult:
@@ -128,18 +151,25 @@ def _parse_arp_line(line: str, networks: list[ipaddress.IPv4Network]) -> tuple[s
     return None
 
 
+def _arp_lines() -> list[str]:
+    """Neighbour table as text lines holding an IP and a MAC (``arp -a`` layout on Windows)."""
+    if host_os() == "linux":
+        return [f"{ip} {mac}" for ip, mac in linux_net.read_neighbors()]
+    try:
+        proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return str(proc.stdout).splitlines()
+
+
 def _parse_arp_table(subnet_list: Iterable[str] | None = None) -> dict[str, str]:
-    """Parse the system ARP table (``arp -a``) into ``{ip: MAC}``.
+    """Parse the system neighbour (ARP) table into ``{ip: MAC}``.
 
     MACs are normalized to ``00:11:22:33:44:55``. With ``subnet_list`` only host
     addresses inside those subnets are returned.
     """
-    try:
-        proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, check=True)
-    except (OSError, subprocess.SubprocessError):
-        return {}
     networks = _build_subnet_networks(subnet_list)
-    entries = (_parse_arp_line(line, networks) for line in str(proc.stdout).splitlines())
+    entries = (_parse_arp_line(line, networks) for line in _arp_lines())
     return dict(entry for entry in entries if entry)
 
 

@@ -39,6 +39,12 @@ Interface: 192.168.0.186 --- 0x12
   10.0.0.1              77-88-99-aa-bb-cc     dynamic
 """
 
+    def setUp(self):
+        # These tests cover the Windows path (``arp -a`` text / PowerShell runner).
+        patcher = patch("src.backend.scanner.host_os", return_value="windows")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @patch("src.backend.scanner.subprocess.run")
     def test_returns_ip_to_mac_mapping(self, mock_run):
         mock_run.return_value.stdout = self.WIN_OUTPUT
