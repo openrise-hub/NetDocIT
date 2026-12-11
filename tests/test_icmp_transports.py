@@ -128,6 +128,33 @@ class TestDgramBatch(unittest.TestCase):
         self.assertEqual(scanner.transport, "subprocess")
 
 
+class TestSendEcho(unittest.TestCase):
+    @patch("src.backend.transports.icmp.select.select")
+    def test_full_send_buffer_waits_and_retries(self, mock_select):
+        sock = MagicMock()
+        sock.sendto.side_effect = [BlockingIOError(), None]
+
+        self.assertTrue(icmp._send_echo(sock, b"echo", "192.0.2.1"))
+
+        self.assertEqual(sock.sendto.call_count, 2)
+        mock_select.assert_called_once_with([], [sock], [], icmp._SEND_WAIT_S)
+
+    @patch("src.backend.transports.icmp.select.select")
+    def test_gives_up_after_bounded_attempts(self, _select):
+        sock = MagicMock()
+        sock.sendto.side_effect = BlockingIOError()
+
+        self.assertFalse(icmp._send_echo(sock, b"echo", "192.0.2.1"))
+        self.assertEqual(sock.sendto.call_count, icmp._SEND_ATTEMPTS)
+
+    def test_other_send_errors_drop_the_host_immediately(self):
+        sock = MagicMock()
+        sock.sendto.side_effect = OSError("network unreachable")
+
+        self.assertFalse(icmp._send_echo(sock, b"echo", "192.0.2.1"))
+        sock.sendto.assert_called_once()
+
+
 class TestPingCommand(unittest.TestCase):
     @patch("src.backend.transports.icmp.host_os", return_value="windows")
     def test_windows_uses_count_and_millisecond_timeout(self, _os):

@@ -36,6 +36,8 @@ _TIMESTAMP = struct.Struct("!d")
 _RECEIVE_GRACE_S = 2.0
 _SELECT_INTERVAL_S = 0.1
 _SUBPROCESS_GRACE_S = 2.0
+_SEND_ATTEMPTS = 5
+_SEND_WAIT_S = 1.0
 
 PingResults = dict[str, float | None]
 Transport = Literal["raw", "dgram", "subprocess"]
@@ -126,6 +128,30 @@ def _subprocess_ping(ip: str, timeout_ms: int) -> bool:
     return completed.returncode == 0
 
 
+def _send_echo(sock: socket.socket, packet: bytes, ip: str) -> bool:
+    """Send one echo; waits for buffer space instead of dropping the host on ``EAGAIN``.
+
+    Echoes to hosts whose ARP entry is still unresolved stay queued against the socket's
+    send buffer, so a /24 burst can fill it; the space frees as ARP completes or fails.
+    """
+    for _attempt in range(_SEND_ATTEMPTS):
+        outcome = _try_send(sock, packet, ip)
+        if outcome != "busy":
+            return outcome == "sent"
+        select.select([], [sock], [], _SEND_WAIT_S)
+    return False
+
+
+def _try_send(sock: socket.socket, packet: bytes, ip: str) -> Literal["sent", "busy", "failed"]:
+    try:
+        sock.sendto(packet, (ip, 0))
+    except BlockingIOError:
+        return "busy"
+    except OSError:
+        return "failed"
+    return "sent"
+
+
 class IcmpScanner:
     """Batch ICMP echo scanner; picks the fastest transport the process may use."""
 
@@ -187,12 +213,8 @@ class IcmpScanner:
         pending: dict[int, str] = {}
         for seq, ip in enumerate(ips, start=1):
             results.setdefault(ip, None)
-            try:
-                sock.sendto(_build_echo_request(seq, self._identifier), (ip, 0))
-            except OSError:
-                results[ip] = None
-                continue
-            pending[seq] = ip
+            if _send_echo(sock, _build_echo_request(seq, self._identifier), ip):
+                pending[seq] = ip
         return pending
 
     def _receive_replies(
