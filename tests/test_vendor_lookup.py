@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import sqlite3
 import sys
 import tempfile
@@ -146,6 +147,46 @@ class TestVendorDbBuilderAndLookup(unittest.TestCase):
                 self.assertEqual(
                     vendor_lookup.resolve_vendor("70:B3:D5:00:1A:BC"), "Micro Instrumentation Corp."
                 )
+
+    def test_update_vendor_database_falls_back_to_bundled_snapshot_offline(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            snapshot = Path(tmp_dir) / "manuf.gz"
+            snapshot.write_bytes(gzip.compress(SAMPLE_MANUF.encode("utf-8"), mtime=0))
+            db_path = Path(tmp_dir) / "vendors.sqlite"
+
+            with (
+                patch.object(
+                    vendor_db_builder, "_fetch_url_text", side_effect=OSError("no internet")
+                ),
+                patch.object(vendor_db_builder, "bundled_manuf_path", return_value=snapshot),
+            ):
+                target, count, used_source = vendor_db_builder.update_vendor_database(
+                    output_path=db_path
+                )
+
+            self.assertEqual(target, db_path)
+            self.assertEqual(count, 6)
+            self.assertEqual(used_source, "bundled:data/manuf.gz")
+
+    def test_resolve_vendor_bootstraps_from_bundled_snapshot_offline(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            snapshot = Path(tmp_dir) / "manuf.gz"
+            snapshot.write_bytes(gzip.compress(SAMPLE_MANUF.encode("utf-8"), mtime=0))
+            runtime_db = Path(tmp_dir) / "runtime" / "vendors.sqlite"
+            resource_db = Path(tmp_dir) / "resource" / "vendors.sqlite"
+
+            with (
+                patch.object(vendor_db_builder, "bundled_manuf_path", return_value=snapshot),
+                patch.object(vendor_db_builder, "runtime_path", return_value=runtime_db),
+                patch.object(vendor_db_builder, "resource_path", return_value=resource_db),
+                patch.object(vendor_lookup, "runtime_path", return_value=runtime_db),
+                patch.object(vendor_lookup, "resource_path", return_value=resource_db),
+            ):
+                self.assertFalse(runtime_db.exists())
+                resolved = vendor_lookup.resolve_vendor("00:0C:29:AA:BB:CC")
+
+            self.assertEqual(resolved, "VMware, Inc.")
+            self.assertTrue(runtime_db.exists())
 
 
 if __name__ == "__main__":

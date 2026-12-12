@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import http.client
 import io
 import os
@@ -12,7 +13,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .runtime_paths import runtime_path
+from .runtime_paths import resource_path, runtime_path
 
 WIRESHARK_MANUF_URL = "https://www.wireshark.org/download/automated/data/manuf"
 IEEE_OUI_CSV_URL = "https://standards-oui.ieee.org/oui/oui.csv"
@@ -28,6 +29,10 @@ _HTTP_OK = 200
 _MAX_REDIRECTS = 5
 _HEX_RE = re.compile(r"^[0-9A-F]+$")
 _MIN_REMOTE_ENTRIES = 1000
+
+
+def bundled_manuf_path() -> Path:
+    return resource_path("data", "manuf.gz")
 
 
 def _parse_prefix_spec(spec: str) -> str | None:
@@ -86,10 +91,11 @@ def parse_oui_csv_text(text: str) -> dict[str, tuple[str, str]]:
 
 
 def parse_vendor_source(text: str, source_hint: str = "") -> dict[str, tuple[str, str]]:
+    hint = source_hint.lower()
+    if hint.endswith(".gz"):
+        hint = hint[:-3]
     first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
-    if source_hint.lower().endswith(".csv") or first_line.lower().startswith(
-        "registry,assignment,organization"
-    ):
+    if hint.endswith(".csv") or first_line.lower().startswith("registry,assignment,organization"):
         return parse_oui_csv_text(text)
     return parse_manuf_text(text)
 
@@ -125,10 +131,17 @@ def _fetch_url_text(url: str, timeout: float) -> str:
     raise OSError(f"Too many redirects fetching {url}")
 
 
+def _read_local_source_text(path: Path) -> str:
+    if path.suffix.lower() == ".gz":
+        with gzip.open(path, mode="rt", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 def _load_source_text(source: str, timeout: float) -> tuple[str, bool]:
     if source.startswith(("http://", "https://")):
         return _fetch_url_text(source, timeout=timeout), True
-    return Path(source).read_text(encoding="utf-8", errors="replace"), False
+    return _read_local_source_text(Path(source)), False
 
 
 def build_vendors_sqlite(
@@ -185,6 +198,35 @@ def build_vendors_sqlite(
     return len(entries)
 
 
+def build_from_bundled_snapshot(output_path: Path | None = None) -> tuple[Path, int, str]:
+    snapshot = bundled_manuf_path()
+    if not snapshot.exists():
+        raise FileNotFoundError(f"Bundled vendor snapshot not found at {snapshot}")
+    target = output_path if output_path is not None else runtime_path("data", "vendors.sqlite")
+    text = _read_local_source_text(snapshot)
+    entries = parse_vendor_source(text, source_hint=str(snapshot))
+    count = build_vendors_sqlite(
+        entries, target, source_label="bundled:data/manuf.gz", min_entries=1
+    )
+    return target, count, "bundled:data/manuf.gz"
+
+
+def ensure_vendor_database(output_path: Path | None = None) -> Path | None:
+    target = output_path if output_path is not None else runtime_path("data", "vendors.sqlite")
+    if target.exists():
+        return target
+    bundled_db = resource_path("data", "vendors.sqlite")
+    if output_path is None and bundled_db.exists():
+        return bundled_db
+    if not bundled_manuf_path().exists():
+        return None
+    try:
+        built_path, _, _ = build_from_bundled_snapshot(output_path=target)
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+    return built_path
+
+
 def _try_remote_source(url: str, target: Path, timeout: float) -> tuple[int | None, str | None]:
     try:
         text = _fetch_url_text(url, timeout=timeout)
@@ -220,5 +262,8 @@ def update_vendor_database(
             return target, remote_count, candidate_url
         if error is not None:
             errors.append(error)
+
+    if bundled_manuf_path().exists():
+        return build_from_bundled_snapshot(output_path=target)
 
     raise RuntimeError("Failed to download vendor database: " + "; ".join(errors))

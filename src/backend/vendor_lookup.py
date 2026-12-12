@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .runtime_paths import resource_path, runtime_path
+from .vendor_db_builder import ensure_vendor_database
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,10 @@ def _get_vendor_db_path() -> Path:
 
 def init_db() -> None:
     db_path = _get_vendor_db_path()
+    if not os.path.exists(db_path):
+        ensured = ensure_vendor_database()
+        if ensured is not None:
+            db_path = ensured
     if os.path.exists(db_path):
         with closing(sqlite3.connect(db_path)):
             return
@@ -61,7 +66,10 @@ def resolve_vendor(mac: str | None) -> str:
 
     db_path = _get_vendor_db_path()
     if not os.path.exists(db_path):
-        return "Network Device"
+        ensured = ensure_vendor_database()
+        if ensured is None or not os.path.exists(ensured):
+            return "Network Device"
+        db_path = ensured
 
     prefixes = candidate_prefixes(clean_mac)
     try:
