@@ -82,7 +82,8 @@ class TestAdaptiveScheduler(unittest.TestCase):
         )
 
     def test_dynamic_scaling_reacts_to_high_latency_variance(self):
-        delays = [0.001, 0.030, 0.001, 0.030, 0.001, 0.030]
+        # Windows on Python 3.10 rounds short sleeps up to ~15 ms, so keep the gap well above that.
+        delays = [0.001, 0.100, 0.001, 0.100, 0.001, 0.100]
 
         def make_probe(delay):
             def run():
