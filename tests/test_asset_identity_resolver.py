@@ -59,6 +59,48 @@ class TestAssetIdentityResolver(unittest.TestCase):
         self.assertEqual(result["state"], "conflict")
         self.assertEqual(result["conflict_reason"], "ambiguous_match")
 
+    def test_shared_vendor_alone_is_a_new_asset(self):
+        existing = [
+            {
+                "canonical_key": "a",
+                "primary_mac": "02:00:5E:00:00:01",
+                "primary_vendor": "Contoso",
+                "primary_hostname": "192.0.2.1",
+            }
+        ]
+        for mac in ("02:00:5E:00:00:02", None):
+            with self.subTest(mac=mac):
+                sighting = {"mac": mac, "hostname": "192.0.2.2", "vendor": "Contoso"}
+                self.assertEqual(resolve_canonical_asset(sighting, existing)["state"], "new")
+
+    def test_reassigned_ip_is_a_new_asset(self):
+        existing = [
+            {
+                "canonical_key": "a",
+                "primary_mac": "02:00:5E:00:00:01",
+                "primary_vendor": "Contoso",
+                "primary_hostname": "192.0.2.1",
+            }
+        ]
+        sighting = {"mac": "02:00:5E:00:00:02", "hostname": "192.0.2.1", "vendor": "Contoso"}
+        self.assertEqual(resolve_canonical_asset(sighting, existing)["state"], "new")
+
+    def test_ip_hostname_matches_when_a_mac_is_unknown(self):
+        existing = [{"canonical_key": "a", "primary_mac": None, "primary_hostname": "192.0.2.1"}]
+        sighting = {"mac": "02:00:5E:00:00:01", "hostname": "192.0.2.1"}
+        self.assertEqual(resolve_canonical_asset(sighting, existing)["canonical_key"], "a")
+
+    def test_same_mac_matches_after_an_ip_change(self):
+        existing = [
+            {
+                "canonical_key": "a",
+                "primary_mac": "02:00:5E:00:00:01",
+                "primary_hostname": "192.0.2.1",
+            }
+        ]
+        sighting = {"mac": "02:00:5E:00:00:01", "hostname": "192.0.2.9"}
+        self.assertEqual(resolve_canonical_asset(sighting, existing)["canonical_key"], "a")
+
 
 if __name__ == "__main__":
     unittest.main()

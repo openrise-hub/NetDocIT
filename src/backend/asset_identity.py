@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import ipaddress
 from typing import Any
+
+_MAC_WEIGHT = 0.7
+_VENDOR_WEIGHT = 0.2
+_HOSTNAME_WEIGHT = 0.2
 
 
 def _normalize(value: object) -> str:
@@ -14,24 +19,44 @@ def _identity_key(candidate: dict[str, Any]) -> str:
     return f"{mac}|{vendor}|{hostname}"
 
 
+def _is_ip_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _match_score(sighting: dict[str, Any], asset: dict[str, Any]) -> float:
+    """Evidence that both are the same device; 0.0 means no match.
+
+    A shared vendor only adds to a MAC or hostname match. The sweep uses the IP as hostname
+    when it knows no name, so with different MACs that "name" is a reassigned address.
+    """
+    sighting_mac, asset_mac = _normalize(sighting.get("mac")), _normalize(asset.get("primary_mac"))
+    hostname = _normalize(sighting.get("hostname"))
+    vendor = _normalize(sighting.get("vendor"))
+
+    same_mac = bool(sighting_mac) and sighting_mac == asset_mac
+    different_mac = bool(sighting_mac and asset_mac) and not same_mac
+    same_hostname = bool(hostname) and hostname == _normalize(asset.get("primary_hostname"))
+    if different_mac and _is_ip_address(hostname):
+        same_hostname = False
+    if not same_mac and not same_hostname:
+        return 0.0
+
+    score = _MAC_WEIGHT if same_mac else 0.0
+    if vendor and vendor == _normalize(asset.get("primary_vendor")):
+        score += _VENDOR_WEIGHT
+    if same_hostname:
+        score += _HOSTNAME_WEIGHT
+    return score
+
+
 def resolve_canonical_asset(
     sighting: dict[str, Any], existing_assets: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    sighting_mac = _normalize(sighting.get("mac"))
-    sighting_vendor = _normalize(sighting.get("vendor"))
-    sighting_hostname = _normalize(sighting.get("hostname"))
-
-    scored: list[tuple[float, dict[str, Any]]] = []
-    for asset in existing_assets:
-        score = 0.0
-        if sighting_mac and sighting_mac == _normalize(asset.get("primary_mac")):
-            score += 0.7
-        if sighting_vendor and sighting_vendor == _normalize(asset.get("primary_vendor")):
-            score += 0.2
-        if sighting_hostname and sighting_hostname == _normalize(asset.get("primary_hostname")):
-            score += 0.2
-        scored.append((score, asset))
-
+    scored = [(_match_score(sighting, asset), asset) for asset in existing_assets]
     scored.sort(key=lambda item: (-item[0], _normalize(item[1].get("canonical_key"))))
 
     if not scored or scored[0][0] <= 0.0:
