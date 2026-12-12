@@ -90,6 +90,20 @@ class TestAssetIdentityResolver(unittest.TestCase):
         sighting = {"mac": "02:00:5E:00:00:01", "hostname": "192.0.2.1"}
         self.assertEqual(resolve_canonical_asset(sighting, existing)["canonical_key"], "a")
 
+    def test_unknown_mac_is_not_a_shared_mac(self):
+        existing = [
+            {
+                "canonical_key": "a",
+                "primary_mac": "Unknown",
+                "primary_vendor": "Generic",
+                "primary_hostname": "192.0.2.1",
+            }
+        ]
+        other = {"mac": "Unknown", "hostname": "192.0.2.2", "vendor": "Generic"}
+        self.assertEqual(resolve_canonical_asset(other, existing)["state"], "new")
+        same = {"mac": "02:00:5E:00:00:01", "hostname": "192.0.2.1", "vendor": "Contoso"}
+        self.assertEqual(resolve_canonical_asset(same, existing)["canonical_key"], "a")
+
     def test_same_mac_matches_after_an_ip_change(self):
         existing = [
             {

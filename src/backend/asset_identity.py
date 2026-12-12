@@ -12,6 +12,12 @@ def _normalize(value: object) -> str:
     return str(value or "").strip().lower()
 
 
+def _known_mac(value: object) -> str:
+    """Normalized MAC, or ``""`` for the ``"Unknown"`` the sweep reports without an ARP entry."""
+    mac = _normalize(value)
+    return "" if mac == "unknown" else mac
+
+
 def _identity_key(candidate: dict[str, Any]) -> str:
     mac = _normalize(candidate.get("primary_mac") or candidate.get("mac"))
     vendor = _normalize(candidate.get("primary_vendor") or candidate.get("vendor"))
@@ -33,7 +39,7 @@ def _match_score(sighting: dict[str, Any], asset: dict[str, Any]) -> float:
     A shared vendor only adds to a MAC or hostname match. The sweep uses the IP as hostname
     when it knows no name, so with different MACs that "name" is a reassigned address.
     """
-    sighting_mac, asset_mac = _normalize(sighting.get("mac")), _normalize(asset.get("primary_mac"))
+    sighting_mac, asset_mac = _known_mac(sighting.get("mac")), _known_mac(asset.get("primary_mac"))
     hostname = _normalize(sighting.get("hostname"))
     vendor = _normalize(sighting.get("vendor"))
 
