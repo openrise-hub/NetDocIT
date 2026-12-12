@@ -14,6 +14,9 @@ class TestEndToEndSmoke(unittest.TestCase):
         from src.backend.database import init_db
 
         init_db()
+        dgram = patch("src.backend.transports.icmp._dgram_socket_available", return_value=False)
+        dgram.start()
+        self.addCleanup(dgram.stop)
 
     @patch("src.backend.discovery.scan_appliances")
     @patch("src.backend.transports.icmp._raw_socket_available")
@@ -68,7 +71,7 @@ class TestEndToEndSmoke(unittest.TestCase):
         self.assertGreaterEqual(result["responsive_endpoint_count"], 1)
         self.assertGreaterEqual(result["scan_subnet_count"], 1)
 
-    @patch("src.backend.scanner.subprocess.run")
+    @patch("src.backend.platforms.windows.subprocess.run")
     @patch("src.backend.discovery.scan_appliances")
     @patch("src.backend.transports.icmp._raw_socket_available")
     @patch("src.backend.discovery.run_ps_script")
@@ -122,7 +125,7 @@ class TestEndToEndSmoke(unittest.TestCase):
         devices = get_devices_sorted_by_ip()
         self.assertGreaterEqual(len(devices), 1)
 
-    @patch("src.backend.scanner.subprocess.run")
+    @patch("src.backend.platforms.windows.subprocess.run")
     @patch("src.backend.discovery.scan_appliances")
     @patch("src.backend.transports.icmp._raw_socket_available")
     @patch("src.backend.discovery.run_ps_script")
@@ -171,7 +174,7 @@ class TestEndToEndSmoke(unittest.TestCase):
             result = discover_all(scan_profile="safe", script_timeout_seconds=30)
             self.assertEqual(result["scan_completion_state"], "blocked")
 
-    @patch("src.backend.scanner.subprocess.run")
+    @patch("src.backend.platforms.windows.subprocess.run")
     @patch("src.backend.discovery.scan_appliances")
     @patch("src.backend.transports.icmp._raw_socket_available")
     @patch("src.backend.discovery.run_ps_script")

@@ -39,7 +39,12 @@ Interface: 192.168.0.186 --- 0x12
   10.0.0.1              77-88-99-aa-bb-cc     dynamic
 """
 
-    @patch("src.backend.scanner.subprocess.run")
+    def setUp(self):
+        patcher = patch("src.backend.platforms.host_os", return_value="windows")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @patch("src.backend.platforms.windows.subprocess.run")
     def test_returns_ip_to_mac_mapping(self, mock_run):
         mock_run.return_value.stdout = self.WIN_OUTPUT
         result = _parse_arp_table()
@@ -52,7 +57,7 @@ Interface: 192.168.0.186 --- 0x12
             },
         )
 
-    @patch("src.backend.scanner.subprocess.run")
+    @patch("src.backend.platforms.windows.subprocess.run")
     def test_filters_by_subnet(self, mock_run):
         mock_run.return_value.stdout = self.WIN_OUTPUT
         result = _parse_arp_table(["192.168.0.0/24"])
@@ -64,7 +69,7 @@ Interface: 192.168.0.186 --- 0x12
             },
         )
 
-    @patch("src.backend.scanner.subprocess.run")
+    @patch("src.backend.platforms.windows.subprocess.run")
     def test_excludes_broadcast_address(self, mock_run):
         mock_run.return_value.stdout = """
 Interface: 192.168.0.186 --- 0x12
@@ -76,7 +81,7 @@ Interface: 192.168.0.186 --- 0x12
         self.assertIn("192.168.0.1", result)
         self.assertNotIn("192.168.0.255", result)
 
-    @patch("src.backend.scanner.subprocess.run")
+    @patch("src.backend.platforms.windows.subprocess.run")
     def test_excludes_loopback_and_multicast(self, mock_run):
         mock_run.return_value.stdout = """
 Interface: 192.168.0.186 --- 0x12
@@ -89,13 +94,13 @@ Interface: 192.168.0.186 --- 0x12
         self.assertNotIn("127.0.0.1", result)
         self.assertNotIn("224.0.0.1", result)
 
-    @patch("src.backend.scanner.subprocess.run")
+    @patch("src.backend.platforms.windows.subprocess.run")
     def test_subprocess_error_returns_empty(self, mock_run):
         mock_run.side_effect = OSError("arp not found")
         result = _parse_arp_table()
         self.assertEqual(result, {})
 
-    @patch("src.backend.scanner.subprocess.run")
+    @patch("src.backend.platforms.windows.subprocess.run")
     def test_garbled_output_returns_empty(self, mock_run):
         mock_run.return_value.stdout = "not a real arp table output"
         result = _parse_arp_table()

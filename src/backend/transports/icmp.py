@@ -1,11 +1,13 @@
-"""Raw-socket ICMP echo scanner.
+"""Batch ICMP echo scanner.
 
-Uses ``socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)`` to batch-ping IP lists
-without spawning a subprocess per target.  That delivers performance on par
-with native tools like Advanced IP Scanner (sub-second for a /24 subnet).
+Pings IP lists from one socket instead of spawning a subprocess per target, which
+delivers performance on par with native tools like Advanced IP Scanner (sub-second
+for a /24 subnet). Transports, in order of preference:
 
-On platforms where raw sockets are denied (non-admin Windows, unprivileged
-Linux) the scanner falls back automatically to the subprocess ``ping`` path.
+* ``raw``: ``SOCK_RAW`` (administrator on Windows, root or ``CAP_NET_RAW`` on Linux).
+* ``dgram``: Linux unprivileged ICMP sockets (``SOCK_DGRAM``), allowed when the user's
+  group is inside ``net.ipv4.ping_group_range``.
+* ``subprocess``: the system ``ping`` command, one process per host (slowest).
 """
 
 from __future__ import annotations
@@ -17,6 +19,9 @@ import struct
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Literal
+
+from .. import platforms
 
 ICMP_ECHO_REQUEST = 8
 ICMP_ECHO_REPLY = 0
@@ -25,12 +30,16 @@ ICMP_DEFAULT_CONCURRENCY = 128
 
 _MAX_SEQUENCE = 0xFFFF
 _IP_HEADER_BYTES = 20
-_REPLY_MIN_BYTES = _IP_HEADER_BYTES + 8  # IP header + ICMP header
+_ICMP_HEADER_BYTES = 8
 _TIMESTAMP = struct.Struct("!d")
 _RECEIVE_GRACE_S = 2.0
 _SELECT_INTERVAL_S = 0.1
+_SUBPROCESS_GRACE_S = 2.0
+_SEND_ATTEMPTS = 5
+_SEND_WAIT_S = 1.0
 
 PingResults = dict[str, float | None]
+Transport = Literal["raw", "dgram", "subprocess"]
 
 
 def _checksum(data: bytes) -> int:
@@ -51,14 +60,23 @@ def _build_echo_request(seq: int, identifier: int = 0) -> bytes:
     return struct.pack("!BBHHH", ICMP_ECHO_REQUEST, 0, csum, identifier, seq) + payload
 
 
-def _parse_reply(data: bytes, identifier: int) -> tuple[int, float] | None:
-    """``(sequence, sent_timestamp)`` for an echo reply addressed to us, else ``None``."""
-    if len(data) < _REPLY_MIN_BYTES or data[_IP_HEADER_BYTES] != ICMP_ECHO_REPLY:
+def _parse_reply(
+    data: bytes, identifier: int | None, offset: int = _IP_HEADER_BYTES
+) -> tuple[int, float] | None:
+    """``(sequence, sent_timestamp)`` for an echo reply addressed to us, else ``None``.
+
+    Raw sockets deliver the IP header first (``offset`` 20) and every ICMP packet on the
+    host, so the identifier must match. Linux datagram sockets deliver only the ICMP
+    message (``offset`` 0) for this socket, with an identifier chosen by the kernel
+    (``identifier`` ``None``).
+    """
+    icmp = data[offset:]
+    if len(icmp) < _ICMP_HEADER_BYTES or icmp[0] != ICMP_ECHO_REPLY:
         return None
-    if (data[24] << 8) + data[25] != identifier:
+    if identifier is not None and (icmp[4] << 8) + icmp[5] != identifier:
         return None
-    sequence = (data[26] << 8) + data[27]
-    timestamp = data[_REPLY_MIN_BYTES : _REPLY_MIN_BYTES + _TIMESTAMP.size]
+    sequence = (icmp[6] << 8) + icmp[7]
+    timestamp = icmp[_ICMP_HEADER_BYTES : _ICMP_HEADER_BYTES + _TIMESTAMP.size]
     sent = _TIMESTAMP.unpack(timestamp)[0] if len(timestamp) == _TIMESTAMP.size else 0.0
     return sequence, sent
 
@@ -72,31 +90,74 @@ def _raw_socket_available() -> bool:
         return False
 
 
+def _dgram_socket_available() -> bool:
+    """Return *True* if the OS allows this user an unprivileged ICMP datagram socket."""
+    if not platforms.current().unprivileged_icmp_sockets:
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP):
+            return True
+    except OSError:
+        return False
+
+
 def _subprocess_ping(ip: str, timeout_ms: int) -> bool:
     """Single-host ICMP probe via OS ``ping`` command (slow fallback)."""
     try:
         completed = subprocess.run(
-            ["ping", "-n", "1", "-w", str(int(timeout_ms)), ip],
+            platforms.current().ping_command(ip, timeout_ms),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            timeout=timeout_ms / 1000 + _SUBPROCESS_GRACE_S,
         )
     except (OSError, subprocess.SubprocessError):
         return False
     return completed.returncode == 0
 
 
+def _send_echo(sock: socket.socket, packet: bytes, ip: str) -> bool:
+    """Send one echo; waits for buffer space instead of dropping the host on ``EAGAIN``.
+
+    Echoes to hosts whose ARP entry is still unresolved stay queued against the socket's
+    send buffer, so a /24 burst can fill it; the space frees as ARP completes or fails.
+    """
+    for _attempt in range(_SEND_ATTEMPTS):
+        outcome = _try_send(sock, packet, ip)
+        if outcome != "busy":
+            return outcome == "sent"
+        select.select([], [sock], [], _SEND_WAIT_S)
+    return False
+
+
+def _try_send(sock: socket.socket, packet: bytes, ip: str) -> Literal["sent", "busy", "failed"]:
+    try:
+        sock.sendto(packet, (ip, 0))
+    except BlockingIOError:
+        return "busy"
+    except OSError:
+        return "failed"
+    return "sent"
+
+
 class IcmpScanner:
-    """Batch ICMP echo scanner backed by a raw socket."""
+    """Batch ICMP echo scanner; picks the fastest transport the process may use."""
 
     def __init__(self, timeout_ms: int = ICMP_DEFAULT_TIMEOUT_MS) -> None:
         self._timeout_ms = int(timeout_ms)
         self._identifier = (os.getpid() & 0xFFFF) ^ (int(time.monotonic() * 1000) & 0xFFFF)
         self._raw_ok = _raw_socket_available()
+        self._dgram_ok = not self._raw_ok and _dgram_socket_available()
 
     @property
     def uses_raw_sockets(self) -> bool:
         return self._raw_ok
+
+    @property
+    def transport(self) -> Transport:
+        if self._raw_ok:
+            return "raw"
+        return "dgram" if self._dgram_ok else "subprocess"
 
     def batch_ping(self, ips: list[str]) -> PingResults:
         """Ping every IP in *ips*.
@@ -107,23 +168,29 @@ class IcmpScanner:
         if not ips:
             return {}
         if self._raw_ok:
-            return self._batch_raw(ips)
+            return self._batch_socket(ips, socket.SOCK_RAW)
+        if self._dgram_ok:
+            return self._batch_socket(ips, socket.SOCK_DGRAM)
         return self._batch_subprocess(ips)
 
-    # ---- raw-socket codepath ----------------------------------------------
+    # ---- socket codepaths (raw and unprivileged datagram) -------------------
 
-    def _batch_raw(self, ips: list[str]) -> PingResults:
+    def _batch_socket(self, ips: list[str], kind: socket.SocketKind) -> PingResults:
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+            sock = socket.socket(socket.AF_INET, kind, socket.IPPROTO_ICMP)
         except OSError:
-            self._raw_ok = False
-            return self._batch_subprocess(ips)
+            if kind == socket.SOCK_RAW:
+                self._raw_ok = False
+                self._dgram_ok = _dgram_socket_available()
+            else:
+                self._dgram_ok = False
+            return self.batch_ping(ips)
 
         results: PingResults = {}
         with sock:
             sock.setblocking(False)
             pending = self._send_all(sock, ips[:_MAX_SEQUENCE], results)
-            self._receive_replies(sock, pending, results)
+            self._receive_replies(sock, pending, results, raw=kind == socket.SOCK_RAW)
         return results
 
     def _send_all(
@@ -133,16 +200,12 @@ class IcmpScanner:
         pending: dict[int, str] = {}
         for seq, ip in enumerate(ips, start=1):
             results.setdefault(ip, None)
-            try:
-                sock.sendto(_build_echo_request(seq, self._identifier), (ip, 0))
-            except OSError:
-                results[ip] = None
-                continue
-            pending[seq] = ip
+            if _send_echo(sock, _build_echo_request(seq, self._identifier), ip):
+                pending[seq] = ip
         return pending
 
     def _receive_replies(
-        self, sock: socket.socket, pending: dict[int, str], results: PingResults
+        self, sock: socket.socket, pending: dict[int, str], results: PingResults, *, raw: bool
     ) -> None:
         deadline = time.monotonic() + self._timeout_ms / 1000.0 + _RECEIVE_GRACE_S
         while pending and time.monotonic() < deadline:
@@ -153,7 +216,11 @@ class IcmpScanner:
                 data, _addr = sock.recvfrom(1024)
             except OSError:
                 continue
-            reply = _parse_reply(data, self._identifier)
+            reply = (
+                _parse_reply(data, self._identifier)
+                if raw
+                else _parse_reply(data, identifier=None, offset=0)
+            )
             ip = pending.pop(reply[0], None) if reply else None
             if reply and ip is not None:
                 results[ip] = max(0.0, time.time() - reply[1])

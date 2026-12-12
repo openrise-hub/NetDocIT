@@ -5,9 +5,14 @@ from src.backend.scanner import run_ps_script
 
 
 class TestScannerTimeout(unittest.TestCase):
-    @patch("src.backend.scanner.json.loads", return_value=[])
-    @patch("src.backend.scanner.subprocess.run")
-    @patch("src.backend.scanner.os.path.exists", return_value=True)
+    def setUp(self):
+        patcher = patch("src.backend.platforms.host_os", return_value="windows")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @patch("src.backend.platforms.windows.json.loads", return_value=[])
+    @patch("src.backend.platforms.windows.subprocess.run")
+    @patch("src.backend.platforms.windows.os.path.exists", return_value=True)
     def test_run_ps_script_uses_custom_timeout(self, _exists, mock_run, _loads):
         mock_run.return_value.stdout = "[]"
 
@@ -15,9 +20,9 @@ class TestScannerTimeout(unittest.TestCase):
 
         self.assertEqual(mock_run.call_args.kwargs["timeout"], 35)
 
-    @patch("src.backend.scanner.json.loads", return_value=[])
-    @patch("src.backend.scanner.subprocess.run")
-    @patch("src.backend.scanner.os.path.exists", return_value=True)
+    @patch("src.backend.platforms.windows.json.loads", return_value=[])
+    @patch("src.backend.platforms.windows.subprocess.run")
+    @patch("src.backend.platforms.windows.os.path.exists", return_value=True)
     def test_run_ps_script_defaults_timeout_when_invalid(self, _exists, mock_run, _loads):
         mock_run.return_value.stdout = "[]"
 

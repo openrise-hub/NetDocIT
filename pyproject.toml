@@ -71,6 +71,9 @@ max-nested-blocks = 3
 ]
 # These modules drive OS networking/clipboard tools by name with list arguments (never a shell).
 "src/backend/scanner.py" = ["S603", "S607"]
+"src/backend/platforms/*.py" = ["S603", "S607"]
+# The fallback adapter implements the Platform protocol but cannot use its inputs.
+"src/backend/platforms/unsupported.py" = ["ARG002"]
 "src/backend/transports/icmp.py" = ["S603", "S607"]
 "src/presentation/clipboard.py" = ["S603", "S607"]
 

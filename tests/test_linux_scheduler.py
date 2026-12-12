@@ -1,0 +1,214 @@
+"""Linux daily-scan scheduling: unit/crontab generation and the install flow."""
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path, PurePosixPath
+from unittest.mock import patch
+
+from src.backend.platforms import linux_scheduler as ls
+
+ARGV = ["/home/user/.local/bin/uv", "run", "netdocit", "scan", "--quiet", "--profile", "safe"]
+WORKDIR = PurePosixPath("/home/user/NetDocIT")
+
+
+def _done(returncode=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
+class TestParseTime(unittest.TestCase):
+    def test_accepts_24_hour_times(self):
+        self.assertEqual(ls.parse_time("08:00"), (8, 0))
+        self.assertEqual(ls.parse_time("9:05"), (9, 5))
+        self.assertEqual(ls.parse_time(" 23:59 "), (23, 59))
+
+    def test_rejects_invalid_times(self):
+        for value in ("24:00", "12:60", "8", "08:00:00", "ab:cd", ""):
+            with self.subTest(value=value):
+                self.assertIsNone(ls.parse_time(value))
+
+
+class TestSystemdUnits(unittest.TestCase):
+    def test_service_runs_the_scan_once_from_the_project(self):
+        unit = ls.service_unit(WORKDIR, ARGV)
+        self.assertIn("Type=oneshot\n", unit)
+        self.assertIn("WorkingDirectory=/home/user/NetDocIT\n", unit)
+        self.assertIn(
+            'ExecStart="/home/user/.local/bin/uv" "run" "netdocit" "scan" "--quiet" '
+            '"--profile" "safe"\n',
+            unit,
+        )
+
+    def test_service_quotes_spaces_and_escapes_specifiers(self):
+        unit = ls.service_unit(PurePosixPath("/srv/my 100% dir"), ["/opt/u v/uv", 'say "$HOME"'])
+        self.assertIn("WorkingDirectory=/srv/my 100%% dir\n", unit)
+        self.assertIn('ExecStart="/opt/u v/uv" "say \\"$$HOME\\""\n', unit)
+
+    def test_timer_fires_daily_at_the_requested_time(self):
+        timer = ls.timer_unit(7, 5)
+        self.assertIn("OnCalendar=*-*-* 07:05:00\n", timer)
+        self.assertIn("Unit=netdocit-scan.service\n", timer)
+        self.assertIn("WantedBy=timers.target\n", timer)
+
+
+class TestCrontab(unittest.TestCase):
+    def test_line_runs_from_the_project_and_carries_the_marker(self):
+        self.assertEqual(
+            ls.cron_line(8, 30, WORKDIR, ARGV),
+            "30 8 * * * cd /home/user/NetDocIT && /home/user/.local/bin/uv run netdocit scan "
+            "--quiet --profile safe # netdocit-scan",
+        )
+
+    def test_line_quotes_paths_and_escapes_percent(self):
+        line = ls.cron_line(0, 0, PurePosixPath("/srv/my 100% dir"), ["uv"])
+        self.assertIn("cd '/srv/my 100\\% dir' && uv", line)
+
+    def test_merge_replaces_previous_entry_and_keeps_other_jobs(self):
+        existing = "MAILTO=me\n0 1 * * * backup.sh\n5 5 * * * old netdocit # netdocit-scan\n"
+        merged = ls.merge_crontab(existing, "30 8 * * * new # netdocit-scan")
+        self.assertEqual(merged, "MAILTO=me\n0 1 * * * backup.sh\n30 8 * * * new # netdocit-scan\n")
+
+    def test_merge_into_empty_crontab(self):
+        self.assertEqual(ls.merge_crontab("", "x # netdocit-scan"), "x # netdocit-scan\n")
+
+
+class _InstallCase(unittest.TestCase):
+    """Runs install() against a temporary config home with every command mocked."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.config = Path(tmp.name)
+        self.which = self._start(patch.object(ls.shutil, "which"))
+        self.which.side_effect = lambda name: f"/usr/bin/{name}"
+        self.run = self._start(patch.object(ls.subprocess, "run"))
+        self.run.return_value = _done()
+        self._start(patch.dict("os.environ", {"XDG_CONFIG_HOME": str(self.config)}))
+
+    def _start(self, patcher):
+        started = patcher.start()
+        self.addCleanup(patcher.stop)
+        return started
+
+    def commands(self):
+        return [call.args[0] for call in self.run.call_args_list]
+
+
+class TestInstallSystemd(_InstallCase):
+    def test_writes_units_and_enables_the_timer(self):
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "systemd")
+
+        unit_dir = self.config / "systemd" / "user"
+        self.assertIn("ExecStart=", (unit_dir / "netdocit-scan.service").read_text())
+        self.assertIn("08:30:00", (unit_dir / "netdocit-scan.timer").read_text())
+        self.assertEqual(
+            self.commands(),
+            [
+                ["systemctl", "--user", "show-environment"],
+                ["systemctl", "--user", "daemon-reload"],
+                ["systemctl", "--user", "enable", "netdocit-scan.timer"],
+                ["systemctl", "--user", "restart", "netdocit-scan.timer"],
+            ],
+        )
+
+    def test_invalid_time_changes_nothing(self):
+        self.assertEqual(ls.install("25:00", WORKDIR, ARGV), "failed")
+        self.run.assert_not_called()
+        self.assertFalse((self.config / "systemd").exists())
+
+
+class TestInstallCronFallback(_InstallCase):
+    def setUp(self):
+        super().setUp()
+        self.which.side_effect = lambda name: None if name == "systemctl" else f"/usr/bin/{name}"
+
+    def test_appends_entry_to_existing_crontab(self):
+        self.run.side_effect = [_done(stdout="0 1 * * * backup.sh\n"), _done()]
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "cron")
+
+        self.assertEqual(self.commands(), [["crontab", "-l"], ["crontab", "-"]])
+        written = self.run.call_args.kwargs["input"]
+        self.assertTrue(written.startswith("0 1 * * * backup.sh\n30 8 * * * cd "))
+
+    def test_user_without_crontab_gets_a_new_one(self):
+        self.run.side_effect = [_done(1, stderr="no crontab for user"), _done()]
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "cron")
+
+    def test_unreadable_crontab_is_never_overwritten(self):
+        self.run.side_effect = [_done(1, stderr="crontab: permission denied")]
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "failed")
+
+        self.assertEqual(self.commands(), [["crontab", "-l"]])
+
+    def test_systemd_without_user_session_falls_back_to_cron(self):
+        self.which.side_effect = lambda name: f"/usr/bin/{name}"
+        self.run.side_effect = [_done(1), _done(stdout=""), _done()]
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "cron")
+
+    def test_no_scheduler_available(self):
+        self.which.side_effect = lambda _name: None
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "failed")
+        self.run.assert_not_called()
+
+
+class TestLinger(unittest.TestCase):
+    @patch.object(ls.subprocess, "run", return_value=_done(stdout="yes\n"))
+    def test_linger_enabled(self, _run):
+        self.assertTrue(ls.linger_enabled())
+
+    @patch.object(ls.subprocess, "run", side_effect=FileNotFoundError("loginctl"))
+    def test_missing_loginctl_reports_no_linger(self, _run):
+        self.assertFalse(ls.linger_enabled())
+
+
+class TestInstallSchedulerOnLinux(unittest.TestCase):
+    def test_main_registers_the_uv_scan_command(self):
+        from src import main as app_main
+
+        with (
+            patch("src.backend.platforms.host_os", return_value="linux"),
+            patch("src.backend.platforms.linux.shutil.which", return_value="/opt/uv"),
+            patch.object(ls, "install", return_value="systemd") as install,
+            patch.object(ls, "linger_enabled", return_value=True),
+        ):
+            result = app_main.install_scheduler("09:15", profile="aggressive", timeout_seconds=30)
+
+        self.assertEqual(result, "systemd")
+        _time, _workdir, argv = install.call_args.args
+        self.assertEqual(
+            argv,
+            [
+                "/opt/uv",
+                "run",
+                "netdocit",
+                "scan",
+                "--quiet",
+                "--profile",
+                "aggressive",
+                "--timeout",
+                "30",
+            ],
+        )
+
+    def test_timer_without_linger_is_reported_as_session_only(self):
+        from src import main as app_main
+
+        with (
+            patch("src.backend.platforms.host_os", return_value="linux"),
+            patch.object(ls, "install", return_value="systemd"),
+            patch.object(ls, "linger_enabled", return_value=False),
+        ):
+            self.assertEqual(app_main.install_scheduler("09:15"), "systemd-session")
+
+    def test_unsupported_platform_fails_without_admin_prompt(self):
+        from src import main as app_main
+
+        with patch("src.backend.platforms.host_os", return_value="other"):
+            self.assertEqual(app_main.install_scheduler("09:15"), "failed")
+
+
+if __name__ == "__main__":
+    unittest.main()

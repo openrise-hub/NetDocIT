@@ -123,7 +123,7 @@ class TestIcmpScannerBatchSubprocess(unittest.TestCase):
     def test_returns_alive_for_responding_host(self, mock_ping):
         mock_ping.return_value = True
         scanner = IcmpScanner(timeout_ms=200)
-        with patch.object(scanner, "_raw_ok", False):
+        with patch.object(scanner, "_raw_ok", False), patch.object(scanner, "_dgram_ok", False):
             results = scanner.batch_ping(["192.168.0.1", "192.168.0.2"])
         self.assertIsNotNone(results["192.168.0.1"])
         self.assertIsNotNone(results["192.168.0.2"])
@@ -132,7 +132,7 @@ class TestIcmpScannerBatchSubprocess(unittest.TestCase):
     def test_returns_none_for_dead_host(self, mock_ping):
         mock_ping.return_value = False
         scanner = IcmpScanner(timeout_ms=200)
-        with patch.object(scanner, "_raw_ok", False):
+        with patch.object(scanner, "_raw_ok", False), patch.object(scanner, "_dgram_ok", False):
             results = scanner.batch_ping(["10.0.0.99"])
         self.assertIsNone(results["10.0.0.99"])
 
@@ -152,8 +152,9 @@ class TestIcmpScannerUsesRawSockets(unittest.TestCase):
 
 
 class TestIcmpScannerFallbackBehaviour(unittest.TestCase):
+    @patch("src.backend.transports.icmp._dgram_socket_available", return_value=False)
     @patch("src.backend.transports.icmp._raw_socket_available")
-    def test_raw_failure_falls_back_to_subprocess(self, mock_avail):
+    def test_raw_failure_falls_back_to_subprocess(self, mock_avail, _dgram):
         mock_avail.return_value = False
         scanner = IcmpScanner(timeout_ms=100)
         self.assertFalse(scanner.uses_raw_sockets)
