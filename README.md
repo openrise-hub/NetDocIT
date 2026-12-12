@@ -40,6 +40,12 @@ The executable is written to `dist\portable\NetDocIT.exe` and carries the bundle
 
 ## Quick Start
 
+NetDocIT bundles an offline Wireshark `manuf` snapshot (`data/manuf.gz`) and builds `data/vendors.sqlite` automatically on first run. To refresh it from the latest live list (or rebuild offline from the bundled snapshot):
+
+```powershell
+uv run netdocit update-vendors
+```
+
 Run full discovery and generate reports:
 
 ```powershell
@@ -89,6 +95,7 @@ Generated report/map artifacts are intended as runtime outputs and can be regene
 - `report`: Build report artifacts from database state
 - `map`: Build topology artifact from database state
 - `logs`: Show persisted scanner logs
+- `update-vendors [--source <path-or-url>] [--output <path>]`: Refresh `data/vendors.sqlite` from Wireshark `manuf` (falls back automatically to IEEE `oui.csv` or the bundled offline `data/manuf.gz` snapshot)
 - `schedule --time HH:mm`: Register daily scheduled scan task (Administrator required)
 
 ## Secret Hygiene (Wave 4.3)
@@ -129,3 +136,7 @@ python -m unittest discover -v
 
 - The discovery pipeline is currently Windows-oriented because it depends on PowerShell scripts and Windows networking cmdlets.
 - SNMP enrichment is handled in Python via `pysnmp`.
+
+## Third-Party Data Attribution
+
+- MAC vendor data in `data/manuf.gz` is sourced from the [Wireshark `manuf` database](https://www.wireshark.org/download/automated/data/manuf.gz) (GPL-2.0-or-later), which aggregates the public IEEE MA-L, MA-M, and MA-S registries. Wireshark updates `manuf` weekly; avoid running `netdocit update-vendors` more than once per week.

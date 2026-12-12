@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 import rich.live
@@ -32,6 +33,7 @@ from .backend.discovery import discover_all
 from .backend.ingestion import ingest_live_data
 from .backend.json_types import JsonDict
 from .backend.runtime_paths import runtime_path
+from .backend.vendor_db_builder import update_vendor_database
 from .presentation.exporter import MarkdownGenerator, RunMetadata
 from .presentation.interactive import DashboardActions, run_dashboard
 from .presentation.topology import TopologyManager
@@ -101,13 +103,19 @@ class Schedule:
     time: str
 
 
-Command = Interactive | Scan | Map | Report | Logs | Web | Schedule
+@dataclass(frozen=True, slots=True)
+class UpdateVendors:
+    pass
+
+
+Command = Interactive | Scan | Map | Report | Logs | Web | Schedule | UpdateVendors
 
 _SIMPLE_COMMANDS: dict[str, Command] = {
     **dict.fromkeys(("d", "discover", "scan", "all", "1"), Scan()),
     **dict.fromkeys(("m", "map"), Map()),
     **dict.fromkeys(("r", "report", "2"), Report()),
     **dict.fromkeys(("w", "web", "serve"), Web()),
+    **dict.fromkeys(("u", "update-vendors"), UpdateVendors()),
 }
 
 
@@ -133,7 +141,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "command",
         nargs="*",
-        help="Action: (D)iscover/scan, (M)ap, (R)eport, (L)ogs, (W)eb, (S)chedule",
+        help="Action: (D)iscover/scan, (M)ap, (R)eport, (L)ogs, (W)eb, (S)chedule, update-vendors",
     )
     parser.add_argument("-v", "--version", action="version", version=f"NetDocIT v{__version__}")
     parser.add_argument(
@@ -150,6 +158,14 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["safe", "balanced", "aggressive"],
         default="balanced",
         help="Scan profile",
+    )
+    parser.add_argument(
+        "--source",
+        help="Vendor database source URL or local file path (for update-vendors)",
+    )
+    parser.add_argument(
+        "--output",
+        help="Vendor database output path (for update-vendors)",
     )
     return parser
 
@@ -408,6 +424,15 @@ def _run_schedule(schedule_time: str, args: argparse.Namespace) -> None:
         _say("\nError: Failed to register task. Check your permissions or system configuration.")
 
 
+def _run_update_vendors(args: argparse.Namespace) -> None:
+    output_path = Path(args.output) if args.output else None
+    target, count, used_source = update_vendor_database(
+        output_path=output_path,
+        source=args.source,
+    )
+    _say(f"\nVendor database updated: {count} entries saved to {target} ({used_source})")
+
+
 def _dispatch(command: Command, args: argparse.Namespace) -> None:
     match command:
         case Interactive():
@@ -427,6 +452,8 @@ def _dispatch(command: Command, args: argparse.Namespace) -> None:
             start_server(open_browser=True)
         case Schedule(time=schedule_time):
             _run_schedule(schedule_time, args)
+        case UpdateVendors():
+            _run_update_vendors(args)
         case _:
             assert_never(command)
 
