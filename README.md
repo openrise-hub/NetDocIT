@@ -136,3 +136,7 @@ python -m unittest discover -v
 
 - The discovery pipeline is currently Windows-oriented because it depends on PowerShell scripts and Windows networking cmdlets.
 - SNMP enrichment is handled in Python via `pysnmp`.
+
+## Third-Party Data Attribution
+
+- MAC vendor data in `data/manuf.gz` is sourced from the [Wireshark `manuf` database](https://www.wireshark.org/download/automated/data/manuf.gz) (GPL-2.0-or-later), which aggregates the public IEEE MA-L, MA-M, and MA-S registries. Wireshark updates `manuf` weekly; avoid running `netdocit update-vendors` more than once per week.
