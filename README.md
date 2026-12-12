@@ -40,6 +40,12 @@ The executable is written to `dist\portable\NetDocIT.exe` and carries the bundle
 
 ## Quick Start
 
+Download and build the local MAC vendor database (Wireshark `manuf`, with IEEE OUI CSV fallback):
+
+```powershell
+uv run netdocit update-vendors
+```
+
 Run full discovery and generate reports:
 
 ```powershell
@@ -89,6 +95,7 @@ Generated report/map artifacts are intended as runtime outputs and can be regene
 - `report`: Build report artifacts from database state
 - `map`: Build topology artifact from database state
 - `logs`: Show persisted scanner logs
+- `update-vendors [--source <path-or-url>] [--output <path>]`: Download and build `data/vendors.sqlite` from Wireshark `manuf` (or a local file / IEEE OUI CSV fallback)
 - `schedule --time HH:mm`: Register daily scheduled scan task (Administrator required)
 
 ## Secret Hygiene (Wave 4.3)

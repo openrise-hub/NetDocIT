@@ -8,6 +8,10 @@ python -m pip install --upgrade pip
 python -m pip install .
 python -m pip install pyinstaller
 
+if (-not (Test-Path "data\vendors.sqlite")) {
+    python tools\build_vendors_db.py
+}
+
 $datas = @(
     "data;data",
     "src\backend\scripts;src\backend\scripts",
