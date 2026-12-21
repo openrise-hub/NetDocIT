@@ -62,6 +62,43 @@ class TestAssetIdentityIngestion(unittest.TestCase):
         self.assertGreaterEqual(alias_count, 2)
         self.assertEqual(device_count, 1)
 
+    def test_devices_sharing_a_vendor_stay_separate_across_scans(self):
+        hosts = [
+            {
+                "ip": f"192.0.2.{n}",
+                "hostname": f"192.0.2.{n}",
+                "mac": f"02:00:5E:00:00:0{n}",
+                "vendor": "Network Device",
+            }
+            for n in range(1, 5)
+        ]
+        for _ in range(2):
+            ingestion.ingest_live_data({"scan_data": hosts, "scan_completion_state": "completed"})
+
+        rows = database.fetch_all("SELECT ip, mac FROM devices ORDER BY ip")
+        self.assertEqual(rows, [(host["ip"], host["mac"]) for host in hosts])
+
+    def test_devices_without_a_known_mac_stay_separate(self):
+        for mac in ("Unknown", None):
+            with self.subTest(mac=mac):
+                database.execute_write("DELETE FROM asset_sightings")
+                database.execute_write("DELETE FROM canonical_assets")
+                hosts = [
+                    {
+                        "ip": f"192.0.2.{n}",
+                        "hostname": f"192.0.2.{n}",
+                        "mac": mac,
+                        "vendor": "Generic",
+                    }
+                    for n in range(1, 5)
+                ]
+                ingestion.ingest_live_data(
+                    {"scan_data": hosts, "scan_completion_state": "completed"}
+                )
+
+                rows = [(row[0], row[1]) for row in database.get_devices_sorted_by_ip()]
+                self.assertEqual(rows, [(host["ip"], "Unknown") for host in hosts])
+
 
 if __name__ == "__main__":
     unittest.main()

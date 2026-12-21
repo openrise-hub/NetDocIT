@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from .asset_identity import resolve_canonical_asset
+from .asset_identity import known_mac, resolve_canonical_asset
 from .database import execute_write, fetch_all, get_db_connection
 from .json_types import JsonDict
 from .subnet_placement import resolve_subnet_placement
@@ -417,7 +417,9 @@ def _rebuild_devices_table() -> None:
                 (asset_id,),
             ).fetchone()
             ip = latest[0] if latest else canonical_key
-            devices.append((ip, mac, preferred_label or hostname or ip, "Unknown", vendor))
+            # `devices.mac` is UNIQUE: only NULL lets several devices have no known MAC.
+            stored_mac = mac if known_mac(mac) else None
+            devices.append((ip, stored_mac, preferred_label or hostname or ip, "Unknown", vendor))
         conn.executemany(
             "INSERT OR IGNORE INTO devices (ip, mac, hostname, os, vendor) VALUES (?, ?, ?, ?, ?)",
             devices,
