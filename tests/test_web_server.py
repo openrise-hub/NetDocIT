@@ -1,18 +1,33 @@
+import csv
 import io
 import json
+import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from pathlib import Path
+from unittest.mock import patch
 
-from src.presentation.web.server import _Handler, _scan_lock, _scan_state
+from src.presentation.exporter import MarkdownGenerator, _embedded_json
+from src.presentation.web.server import (
+    _Handler,
+    _is_loopback_host,
+    _scan_lock,
+    _scan_state,
+    start_server,
+)
 
 
-def _make_handler(path: str = "/", method: str = "GET", body: bytes | None = None):
+def _make_handler(
+    path: str = "/",
+    method: str = "GET",
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+):
     """Construct a handler bypassing the real __init__/parse_request chain."""
     h = _Handler.__new__(_Handler)
     h.path = path
     h.command = method
-    h.headers = MagicMock()
-    h.headers.get.return_value = str(len(body or b""))
+    h.headers = {"Content-Length": str(len(body or b"")), "Host": "127.0.0.1:8080"}
+    h.headers.update(headers or {})
     h.rfile = io.BytesIO(body or b"")
     h.wfile = io.BytesIO()
     h.responses = []
@@ -111,9 +126,25 @@ class TestApiScanStart(unittest.TestCase):
             _scan_state["running"] = False
         h = _make_handler("/api/scan/start", method="POST", body=b'{"profile":"balanced"}')
         h.do_POST()
-        self.assertIn(200, h.responses)
+        self.assertIn(202, h.responses)
+        mock_thread.return_value.start.assert_called_once()
         with _scan_lock:
             _scan_state["running"] = False
+
+    @patch("src.presentation.web.server.threading.Thread")
+    def test_second_start_is_rejected_after_first_is_accepted(self, mock_thread):
+        with _scan_lock:
+            _scan_state["running"] = False
+        try:
+            first = _make_handler("/api/scan/start", method="POST", body=b'{"profile":"safe"}')
+            first.do_POST()
+            second = _make_handler("/api/scan/start", method="POST", body=b'{"profile":"safe"}')
+            second.do_POST()
+            self.assertIn(202, first.responses)
+            self.assertIn(409, second.responses)
+        finally:
+            with _scan_lock:
+                _scan_state["running"] = False
 
 
 class TestApiExportCsv(unittest.TestCase):
@@ -125,6 +156,16 @@ class TestApiExportCsv(unittest.TestCase):
         h = _make_handler("/api/export/csv")
         h.do_GET()
         self.assertIn(200, h.responses)
+
+    @patch("src.presentation.web.server.get_devices_sorted_by_ip")
+    def test_escapes_formula_cells(self, mock_devices):
+        mock_devices.return_value = [
+            ("=1+1", "+cmd", "-2", "@mention", "\ttext"),
+        ]
+        h = _make_handler("/api/export/csv")
+        h.do_GET()
+        rows = list(csv.reader(io.StringIO(h.wfile.getvalue().decode("utf-8"))))
+        self.assertEqual(rows[1], ["'=1+1", "'+cmd", "'-2", "'@mention", "'\ttext"])
 
 
 class TestApiExportJson(unittest.TestCase):
@@ -140,6 +181,23 @@ class TestApiExportJson(unittest.TestCase):
         self.assertIn(200, h.responses)
 
 
+class TestRequestValidation(unittest.TestCase):
+    def test_rejects_invalid_origin(self):
+        h = _make_handler(
+            "/api/scan/start",
+            method="POST",
+            body=b'{"profile":"safe"}',
+            headers={"Origin": "http://evil.example"},
+        )
+        h.do_POST()
+        self.assertIn(403, h.responses)
+
+    def test_rejects_invalid_json(self):
+        h = _make_handler("/api/scan/start", method="POST", body=b"[]")
+        h.do_POST()
+        self.assertIn(400, h.responses)
+
+
 class TestCorsOptions(unittest.TestCase):
     def test_options_returns_204(self):
         h = _make_handler("/api/devices", method="OPTIONS")
@@ -152,6 +210,64 @@ class TestNotFound(unittest.TestCase):
         h = _make_handler("/api/nope")
         h.do_GET()
         self.assertIn(404, h.responses)
+
+
+class TestSecurityHelpers(unittest.TestCase):
+    def test_accepts_only_loopback_bind_hosts(self):
+        self.assertTrue(_is_loopback_host("127.0.0.1"))
+        self.assertTrue(_is_loopback_host("localhost"))
+        self.assertFalse(_is_loopback_host("0.0.0.0"))
+
+    def test_default_server_binds_loopback(self):
+        bound = []
+
+        class FakeServer:
+            def __init__(self, address, _handler):
+                bound.append(address)
+                self.server_address = address
+
+            def serve_forever(self):
+                raise KeyboardInterrupt
+
+            def shutdown(self):
+                return None
+
+        with (
+            patch("src.presentation.web.server.init_db"),
+            patch("src.presentation.web.server._DashboardServer", FakeServer),
+        ):
+            start_server(open_browser=False)
+
+        self.assertEqual(bound, [("127.0.0.1", 8080)])
+
+    def test_embedded_json_escapes_script_terminators(self):
+        serialized = _embedded_json({"sysDescr": "</script><script>alert(1)</script>"})
+        self.assertNotIn("</script>", serialized)
+        self.assertIn("\\u003c/script\\u003e", serialized)
+
+    def test_html_escapes_hostname_and_sysdescr(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            output = Path(tempdir) / "inventory.html"
+            MarkdownGenerator().save_html(
+                1,
+                {"windows": 0, "appliances": 1},
+                [
+                    (
+                        "192.0.2.1",
+                        "AA:BB:CC:DD:EE:FF",
+                        "<img src=x onerror=alert(1)>",
+                        "Linux",
+                        "Vendor",
+                    )
+                ],
+                str(output),
+                provenance={"sysDescr": "</script><script>alert(1)</script>"},
+            )
+            rendered = output.read_text(encoding="utf-8")
+
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", rendered)
+        self.assertNotIn("<img src=x", rendered)
+        self.assertNotIn("</script><script>", rendered)
 
 
 class TestScanStateFields(unittest.TestCase):

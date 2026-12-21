@@ -28,7 +28,16 @@ def _timestamp() -> str:
 
 
 def _embedded_json(value: JsonDict | None) -> str:
-    return "{}" if value is None else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    if value is None:
+        return "{}"
+    serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return (
+        serialized.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 
 class MarkdownGenerator:

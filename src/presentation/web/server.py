@@ -7,14 +7,17 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
 import logging
+import math
 import threading
 import time
 import webbrowser
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ...backend.database import (
     DeviceRow,
@@ -31,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 _DASHBOARD_HTML = Path(__file__).resolve().parent / "dashboard.html"
 _DEVICE_FIELDS = ("ip", "mac", "hostname", "os", "vendor")
+_SCAN_PROFILES = frozenset({"safe", "balanced", "aggressive"})
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 # ---- scan state (shared across threads) ----------------------------------
 
@@ -105,25 +110,99 @@ def _run_scan_in_background(profile: str = "balanced", timeout: float | None = N
 def _parse_scan_request(body: bytes) -> tuple[str, float | None]:
     try:
         params = json.loads(body) if body else {}
-    except json.JSONDecodeError:
-        params = {}
-    timeout = params.get("timeout")
-    return str(params.get("profile", "balanced")), None if timeout is None else float(timeout)
+    except json.JSONDecodeError as exc:
+        raise ValueError("request body must be valid JSON") from exc
+    if not isinstance(params, dict):
+        raise TypeError("request body must be a JSON object")
+
+    profile = str(params.get("profile", "balanced")).lower()
+    if profile not in _SCAN_PROFILES:
+        raise ValueError(f"unknown scan profile: {profile}")
+
+    timeout_value = params.get("timeout")
+    if timeout_value is None:
+        timeout = None
+    elif isinstance(timeout_value, bool):
+        raise ValueError("timeout must be a finite positive number")
+    else:
+        try:
+            timeout = float(timeout_value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("timeout must be a finite positive number") from exc
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be a finite positive number")
+    return profile, timeout
+
+
+def _csv_safe(value: object) -> str:
+    text = "" if value is None else str(value)
+    return f"'{text}" if text.startswith(_CSV_FORMULA_PREFIXES) else text
+
+
+def _is_loopback_host(host: str) -> bool:
+    normalized = host.strip().strip("[]").lower()
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
 
 
 # ---- HTTP handler ---------------------------------------------------------
+
+
+class _DashboardServer(HTTPServer):
+    netdocit_host: str
+    netdocit_port: int
 
 
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args: object) -> None:
         """Silence per-request access logs."""
 
+    def _expected_host(self) -> str | None:
+        server = getattr(self, "server", None)
+        configured_host = getattr(server, "netdocit_host", None)
+        configured_port = getattr(server, "netdocit_port", None)
+        if not isinstance(configured_host, str) or not isinstance(configured_port, int):
+            return None
+        try:
+            if ipaddress.ip_address(configured_host).is_unspecified:
+                return None
+        except ValueError:
+            pass
+        return f"{configured_host}:{configured_port}".lower()
+
+    def _same_origin_request(self) -> bool:
+        host = self.headers.get("Host")
+        if not isinstance(host, str) or not host:
+            return False
+
+        expected_host = self._expected_host()
+        if expected_host is not None and host.lower() != expected_host:
+            return False
+
+        origin = self.headers.get("Origin")
+        if not isinstance(origin, str) or not origin:
+            return True
+
+        parsed = urlsplit(origin)
+        return (
+            parsed.scheme in {"http", "https"}
+            and not parsed.username
+            and not parsed.password
+            and not parsed.path
+            and not parsed.query
+            and not parsed.fragment
+            and parsed.netloc.lower() == host.lower()
+        )
+
     def _json_response(self, data: object, status: int = 200) -> None:
         body = json.dumps(data, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -159,11 +238,18 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] != "/api/scan/start":
             self._json_response({"error": "not found"}, 404)
             return
-        self._api_scan_start(*_parse_scan_request(self._read_body()))
+        if not self._same_origin_request():
+            self._json_response({"error": "invalid origin or host"}, 403)
+            return
+        try:
+            profile, timeout = _parse_scan_request(self._read_body())
+        except (TypeError, ValueError) as exc:
+            self._json_response({"error": str(exc)}, 400)
+            return
+        self._api_scan_start(profile, timeout)
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
@@ -205,16 +291,35 @@ class _Handler(BaseHTTPRequestHandler):
             if _scan_state["running"]:
                 self._json_response({"error": "scan already running"}, 409)
                 return
-        threading.Thread(
-            target=_run_scan_in_background, args=(profile, timeout), daemon=True
-        ).start()
-        self._json_response({"status": "started", "profile": profile})
+            _scan_state.update(
+                running=True,
+                phase="starting",
+                found=0,
+                enriched=0,
+                started_at=time.time(),
+                finished_at=None,
+                error=None,
+                devices=[],
+                summary={},
+            )
+        try:
+            threading.Thread(
+                target=_run_scan_in_background, args=(profile, timeout), daemon=True
+            ).start()
+        except RuntimeError as exc:
+            with _scan_lock:
+                _scan_state.update(running=False, phase="error", error=str(exc))
+            self._json_response({"error": "could not start scan"}, 503)
+            return
+        self._json_response({"status": "started", "profile": profile}, 202)
 
     def _api_export_csv(self) -> None:
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(["IP", "MAC", "Hostname", "OS", "Vendor"])
-        writer.writerows(get_devices_sorted_by_ip())
+        writer.writerows(
+            tuple(_csv_safe(value) for value in row) for row in get_devices_sorted_by_ip()
+        )
         self._static_response("text/csv; charset=utf-8", buffer.getvalue())
 
     def _api_export_json(self) -> None:
@@ -233,7 +338,11 @@ class _Handler(BaseHTTPRequestHandler):
 def start_server(host: str = "127.0.0.1", port: int = 8080, *, open_browser: bool = True) -> None:
     """Launch the web dashboard server.  Blocks until Ctrl+C."""
     init_db()
-    server = HTTPServer((host, port), _Handler)
+    if not _is_loopback_host(host):
+        logger.warning("web dashboard exposed on non-loopback host %s", host)
+    server = _DashboardServer((host, port), _Handler)
+    server.netdocit_host = host
+    server.netdocit_port = server.server_address[1]
     url = f"http://{host}:{port}"
     print(f"NetDocIT web dashboard: {url}")
     print("Press Ctrl+C to stop.\n")

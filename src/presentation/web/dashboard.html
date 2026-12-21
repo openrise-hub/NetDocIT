@@ -65,7 +65,7 @@ main { max-width: 1400px; margin: 0 auto; padding: 20px 24px }
 table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 8px; overflow: hidden }
 th, td { padding: 8px 14px; text-align: left; white-space: nowrap }
 th { background: #1c2128; font-weight: 600; font-size: 12px; color: var(--dim); text-transform: uppercase;
-  cursor: pointer; user-select: none; position: sticky; top: 54px }
+  cursor: pointer; user-select: none; position: sticky; top: 54px; z-index: 2 }
 th:hover { color: var(--text) }
 th .sort-arrow { margin-left: 4px; opacity: 0.4 }
 th .sort-arrow.active { opacity: 1; color: var(--accent) }
@@ -193,13 +193,20 @@ async function startScan() {
   $('status').textContent = 'SCANNING'; $('status').className = 'status scanning';
   $('progress-fill').style.width = '5%';
   try {
-    await fetch('/api/scan/start', {
+    const response = await fetch('/api/scan/start', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({profile})
     });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(result.error || `scan request failed (${response.status})`);
+    }
     scanPoll = setInterval(pollScan, 800);
   } catch(e) {
+    $('status').textContent = 'ERROR';
+    $('status').className = 'status error';
+    $('scan-phase').textContent = e.message || 'Could not start scan';
     $('btn-scan').disabled = false;
   }
 }
@@ -207,6 +214,22 @@ async function startScan() {
 function sortTable(col) {
   if (sortCol === col) sortAsc = !sortAsc; else { sortCol = col; sortAsc = true }
   renderTable();
+}
+
+function appendCell(row, className, value) {
+  const cell = document.createElement('td');
+  cell.className = className;
+  cell.textContent = String(value);
+  row.appendChild(cell);
+  return cell;
+}
+
+function appendAction(container, label, title, handler) {
+  const button = document.createElement('button');
+  button.textContent = label;
+  button.title = title;
+  button.addEventListener('click', handler);
+  container.appendChild(button);
 }
 
 function renderTable() {
@@ -229,21 +252,27 @@ function renderTable() {
   if (!sortAsc) rows.reverse();
 
   const tbody = $('dev-body');
-  tbody.innerHTML = rows.map(d => `
-    <tr>
-      <td class="ip" onclick="copyIP('${d.ip}')" title="Click to copy">${d.ip||'—'}</td>
-      <td class="mac">${d.mac||'—'}</td>
-      <td>${d.hostname||'—'}</td>
-      <td>${d.os||'Unknown'}</td>
-      <td>${d.vendor||'Unknown'}</td>
-      <td class="actions">
-        <button onclick="rdpTo('${d.ip}')" title="Remote Desktop">RDP</button>
-        <button onclick="httpTo('${d.ip}')" title="Open in browser">HTTP</button>
-        <button onclick="httpsTo('${d.ip}')" title="Open HTTPS">HTTPS</button>
-      </td>
-    </tr>
-  `).join('');
+  tbody.replaceChildren();
+  rows.forEach(d => {
+    const rawIP = String(d.ip || '');
+    const row = document.createElement('tr');
 
+    const ipCell = appendCell(row, 'ip', d.ip || '—');
+    ipCell.title = 'Click to copy';
+    ipCell.addEventListener('click', () => copyIP(rawIP));
+    appendCell(row, 'mac', d.mac || '—');
+    appendCell(row, '', d.hostname || '—');
+    appendCell(row, '', d.os || 'Unknown');
+    appendCell(row, '', d.vendor || 'Unknown');
+
+    const actions = document.createElement('td');
+    actions.className = 'actions';
+    appendAction(actions, 'RDP', 'Remote Desktop', () => rdpTo(rawIP));
+    appendAction(actions, 'HTTP', 'Open in browser', () => httpTo(rawIP));
+    appendAction(actions, 'HTTPS', 'Open HTTPS', () => httpsTo(rawIP));
+    row.appendChild(actions);
+    tbody.appendChild(row);
+  });
   $('empty-msg').style.display = rows.length ? 'none' : 'block';
   document.querySelectorAll('.sort-arrow').forEach(a => { a.classList.remove('active'); a.textContent = '\u25B4' });
   const arrows = document.querySelectorAll('th .sort-arrow');
