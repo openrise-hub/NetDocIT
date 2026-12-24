@@ -1,20 +1,18 @@
-"""Discovery script runner and the ARP-first Python ping sweep."""
+"""Discovery step dispatch (via the platform adapter) and the ARP-first ping sweep."""
 
 from __future__ import annotations
 
 import concurrent.futures
 import ipaddress
-import json
 import logging
-import os
 import re
 import socket
-import subprocess
 from collections.abc import Iterable, Sequence
 
+from . import platforms
 from .json_types import JsonDict
 from .netaddr import is_scannable_network, is_special_address
-from .runtime_paths import resource_path
+from .platforms import ScriptResult
 from .transports.icmp import IcmpScanner
 
 logger = logging.getLogger(__name__)
@@ -34,8 +32,6 @@ _TCP_FALLBACK_MAX_HOSTS = 128
 _TCP_FALLBACK_TIMEOUT_SECONDS = 0.3
 _ICMP_TIMEOUT_BOUNDS_MS = (150, 1000)
 
-ScriptResult = JsonDict | list[object]
-
 
 def get_scan_profile(name: str | None) -> dict[str, int]:
     if name is None:
@@ -46,34 +42,21 @@ def get_scan_profile(name: str | None) -> dict[str, int]:
 def run_ps_script(
     script_name: str, args: list[str] | None = None, timeout_seconds: float = 60
 ) -> ScriptResult:
-    """Run a bundled discovery script and return its JSON output.
+    """Run a discovery step by its script name and return its JSON output.
 
-    ``ping_sweep.ps1`` is served by the portable Python sweep instead of PowerShell.
-    Failures come back as ``{"error": ...}``; a timeout returns an empty list.
+    ``ping_sweep.ps1`` is the portable Python sweep. The other steps go to the platform
+    adapter. Failures come back as ``{"error": ...}``; a timeout returns an empty list.
     """
     if timeout_seconds <= 0:
         timeout_seconds = _DEFAULT_SCRIPT_TIMEOUT_SECONDS
     if script_name == "ping_sweep.ps1":
         return _guarded_ping_sweep(args or [], timeout_seconds)
-
-    script_path = resource_path("src", "backend", "scripts", script_name)
-    if not os.path.exists(script_path):
-        return {"error": f"Script not found: {script_name}"}
-
-    cmd = ["powershell.exe", "-ExecutionPolicy", "Bypass", "-File", str(script_path), *(args or [])]
-    try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=timeout_seconds
-        )
-    except subprocess.TimeoutExpired:
-        return []
-    except subprocess.CalledProcessError as exc:
-        return {"error": f"Script failed: {exc.stderr}"}
-    try:
-        parsed: ScriptResult = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return {"error": "Script output was not valid JSON"}
-    return parsed
+    platform = platforms.current()
+    if script_name == "env_discovery.ps1":
+        return platform.collect_environment(timeout_seconds)
+    if script_name == "host_enum.ps1":
+        return platform.enumerate_hosts(args or [], timeout_seconds)
+    return {"error": f"Script not found: {script_name}"}
 
 
 def _guarded_ping_sweep(targets: list[str], timeout_seconds: float) -> ScriptResult:
@@ -129,17 +112,14 @@ def _parse_arp_line(line: str, networks: list[ipaddress.IPv4Network]) -> tuple[s
 
 
 def _parse_arp_table(subnet_list: Iterable[str] | None = None) -> dict[str, str]:
-    """Parse the system ARP table (``arp -a``) into ``{ip: MAC}``.
+    """Parse the system neighbour (ARP) table into ``{ip: MAC}``.
 
     MACs are normalized to ``00:11:22:33:44:55``. With ``subnet_list`` only host
     addresses inside those subnets are returned.
     """
-    try:
-        proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, check=True)
-    except (OSError, subprocess.SubprocessError):
-        return {}
     networks = _build_subnet_networks(subnet_list)
-    entries = (_parse_arp_line(line, networks) for line in str(proc.stdout).splitlines())
+    lines = platforms.current().neighbor_lines()
+    entries = (_parse_arp_line(line, networks) for line in lines)
     return dict(entry for entry in entries if entry)
 
 
