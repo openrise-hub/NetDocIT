@@ -44,6 +44,14 @@ class TestPosixTerminalKeys(unittest.TestCase):
             self._type(b"\x1b")
             self.assertEqual(read_key(), "\x1b")
 
+    def test_shortcut_after_escape_sequence_is_preserved(self):
+        with terminal_keys() as read_key:
+            for sequence in (b"\x1b[A", b"\x1b[1;5C", b"\x1bOP"):
+                with self.subTest(sequence=sequence):
+                    self._type(sequence + b"Q")
+                    self.assertIsNone(read_key())
+                    self.assertEqual(read_key(), "q")
+
     def test_terminal_mode_is_restored_on_exit(self):
         before = termios.tcgetattr(self.terminal.fileno())
         with terminal_keys():

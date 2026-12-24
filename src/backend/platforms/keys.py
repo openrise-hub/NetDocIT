@@ -30,7 +30,6 @@ if sys.platform == "win32":
 
     @contextmanager
     def terminal_keys() -> Iterator[KeyReader]:
-        """The Windows console needs no setup for ``msvcrt`` polling."""
         yield _read_console_key
 
 else:
@@ -40,7 +39,7 @@ else:
     import tty
 
     _ESCAPE_SEQUENCE_WAIT_S = 0.02
-    _DRAIN_CHUNK = 32
+    _MAX_SEQUENCE_BYTES = 32
 
     def _ready(fd: int, wait_s: float) -> bool:
         readable, _, _ = select.select([fd], [], [], wait_s)
@@ -51,8 +50,14 @@ else:
             return None
         data = os.read(fd, 1)
         if data == b"\x1b" and _ready(fd, _ESCAPE_SEQUENCE_WAIT_S):
-            while _ready(fd, 0):
-                os.read(fd, _DRAIN_CHUNK)
+            # Stop at the CSI or SS3 final byte so the next shortcut stays queued.
+            if os.read(fd, 1) in (b"[", b"O"):
+                for _ in range(_MAX_SEQUENCE_BYTES):
+                    if not _ready(fd, _ESCAPE_SEQUENCE_WAIT_S):
+                        break
+                    byte = os.read(fd, 1)
+                    if not byte or b"@" <= byte <= b"~":
+                        break
             return None
         try:
             return data.decode("utf-8").lower()
