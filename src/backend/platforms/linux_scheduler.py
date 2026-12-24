@@ -81,9 +81,22 @@ def cron_line(hour: int, minute: int, working_dir: PurePath, argv: list[str]) ->
     return f"{minute} {hour} * * * {escaped} {CRON_MARKER}"
 
 
+def _is_managed_cron_entry(entry: str) -> bool:
+    return entry.rstrip().endswith(CRON_MARKER)
+
+
+def strip_crontab(existing: str) -> tuple[str, bool]:
+    """Remove all NetDocIT entries from *existing* and report whether anything changed."""
+    lines = existing.splitlines()
+    kept = [entry for entry in lines if not _is_managed_cron_entry(entry)]
+    if len(kept) == len(lines):
+        return existing, False
+    return ("\n".join(kept) + "\n" if kept else "", True)
+
+
 def merge_crontab(existing: str, line: str) -> str:
     """Replace any previous NetDocIT entry with *line*, keeping the user's other jobs."""
-    kept = [entry for entry in existing.splitlines() if not entry.endswith(CRON_MARKER)]
+    kept = [entry for entry in existing.splitlines() if not _is_managed_cron_entry(entry)]
     return "\n".join([*kept, line]) + "\n"
 
 
@@ -160,29 +173,82 @@ def _install_systemd(hour: int, minute: int, working_dir: PurePath, argv: list[s
         installed = all(_run(["systemctl", "--user", *step]).returncode == 0 for step in steps)
     except (OSError, subprocess.SubprocessError):
         installed = False
-    if installed:
+    if installed and _remove_cron():
         return True
     _rollback_systemd(unit_dir, prev_service, prev_timer)
     return False
 
 
-def _read_crontab() -> str:
+def _read_crontab() -> tuple[str, bool]:
     listed = _run(["crontab", "-l"])
     if listed.returncode == 0:
-        return listed.stdout
+        return listed.stdout, True
     if "no crontab" in listed.stderr.lower():
-        return ""
+        return "", False
     raise CrontabUnreadableError(listed.stderr.strip())
+
+
+def _write_crontab(content: str) -> bool:
+    if content:
+        return _run(["crontab", "-"], stdin=content).returncode == 0
+    return _run(["crontab", "-r"]).returncode == 0
+
+
+def _restore_crontab(previous: str, existed: bool) -> None:
+    with suppress(OSError, subprocess.SubprocessError):
+        if existed:
+            _run(["crontab", "-"], stdin=previous)
+        else:
+            _run(["crontab", "-r"])
+
+
+def _cron_access_denied(stderr: str) -> bool:
+    return "not allowed to use" in stderr.lower()
+
+
+def _remove_cron() -> bool:
+    if shutil.which("crontab") is None:
+        return True
+    try:
+        existing, existed = _read_crontab()
+    except CrontabUnreadableError as exc:
+        return _cron_access_denied(str(exc))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    cleaned, changed = strip_crontab(existing) if existed else ("", False)
+    if not changed:
+        return True
+    try:
+        return _write_crontab(cleaned)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _remove_systemd_files(unit_dir: Path) -> bool:
+    timer = f"{UNIT_NAME}.timer"
+    try:
+        (unit_dir / "timers.target.wants" / timer).unlink(missing_ok=True)
+        (unit_dir / timer).unlink(missing_ok=True)
+        (unit_dir / f"{UNIT_NAME}.service").unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
 
 
 def _install_cron(hour: int, minute: int, working_dir: PurePath, argv: list[str]) -> bool:
     if shutil.which("crontab") is None:
         return False
     try:
-        merged = merge_crontab(_read_crontab(), cron_line(hour, minute, working_dir, argv))
-        return _run(["crontab", "-"], stdin=merged).returncode == 0
+        previous, existed = _read_crontab()
+        merged = merge_crontab(previous, cron_line(hour, minute, working_dir, argv))
+        if not _write_crontab(merged):
+            return False
     except (OSError, subprocess.SubprocessError, CrontabUnreadableError):
         return False
+    if _remove_systemd_files(_systemd_unit_dir()):
+        return True
+    _restore_crontab(previous, existed)
+    return False
 
 
 def install(time_str: str, working_dir: PurePath, argv: list[str]) -> InstallResult:

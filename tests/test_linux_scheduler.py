@@ -71,6 +71,21 @@ class TestCrontab(unittest.TestCase):
     def test_merge_into_empty_crontab(self):
         self.assertEqual(ls.merge_crontab("", "x # netdocit-scan"), "x # netdocit-scan\n")
 
+    def test_merge_replaces_managed_entry_with_trailing_whitespace(self):
+        existing = "0 1 * * * backup.sh\n5 5 * * * old # netdocit-scan   \t\n"
+        merged = ls.merge_crontab(existing, "30 8 * * * new # netdocit-scan")
+        self.assertEqual(merged, "0 1 * * * backup.sh\n30 8 * * * new # netdocit-scan\n")
+
+    def test_strip_crontab_handles_unchanged_partial_and_complete_removal(self):
+        unchanged = "0 1 * * * backup.sh\n"
+        self.assertEqual(ls.strip_crontab(unchanged), (unchanged, False))
+
+        partial = "0 1 * * * backup.sh\n5 5 * * * old # netdocit-scan  \n"
+        self.assertEqual(ls.strip_crontab(partial), ("0 1 * * * backup.sh\n", True))
+
+        complete = "5 5 * * * old # netdocit-scan\n6 6 * * * older # netdocit-scan\n"
+        self.assertEqual(ls.strip_crontab(complete), ("", True))
+
 
 class _InstallCase(unittest.TestCase):
     """Runs install() against a temporary config home with every command mocked."""
@@ -108,6 +123,7 @@ class TestInstallSystemd(_InstallCase):
                 ["systemctl", "--user", "daemon-reload"],
                 ["systemctl", "--user", "enable", "netdocit-scan.timer"],
                 ["systemctl", "--user", "restart", "netdocit-scan.timer"],
+                ["crontab", "-l"],
             ],
         )
 
@@ -200,6 +216,99 @@ class TestInstallSystemd(_InstallCase):
         self.assertEqual(service_path.read_text(), "old service")
         self.assertEqual(timer_path.read_text(), "old timer")
 
+    def test_removes_existing_cron_entry_while_keeping_other_jobs(self):
+        self.run.side_effect = [
+            _done(),
+            _done(),
+            _done(),
+            _done(),
+            _done(stdout="0 1 * * * backup.sh\n5 5 * * * old # netdocit-scan\n"),
+            _done(),
+        ]
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "systemd")
+
+        self.assertEqual(self.commands()[-2:], [["crontab", "-l"], ["crontab", "-"]])
+        self.assertEqual(self.run.call_args.kwargs["input"], "0 1 * * * backup.sh\n")
+
+    def test_removes_empty_crontab_when_netdocit_was_only_entry(self):
+        self.run.side_effect = [
+            _done(),
+            _done(),
+            _done(),
+            _done(),
+            _done(stdout="5 5 * * * old # netdocit-scan\n"),
+            _done(),
+        ]
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "systemd")
+
+        self.assertEqual(self.commands()[-2:], [["crontab", "-l"], ["crontab", "-r"]])
+
+    def test_succeeds_without_crontab_binary(self):
+        self.which.side_effect = lambda name: None if name == "crontab" else f"/usr/bin/{name}"
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "systemd")
+
+        self.assertFalse(any(cmd[0] == "crontab" for cmd in self.commands()))
+
+    def test_succeeds_when_user_is_not_allowed_to_use_crontab(self):
+        self.run.side_effect = [
+            _done(),
+            _done(),
+            _done(),
+            _done(),
+            _done(1, stderr="You (user) are not allowed to use this program (crontab)"),
+        ]
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "systemd")
+
+    def test_rolls_back_systemd_when_cron_cleanup_fails(self):
+        unit_dir = self.config / "systemd" / "user"
+        cases = (
+            (
+                "write-fails",
+                [
+                    _done(),
+                    _done(),
+                    _done(),
+                    _done(),
+                    _done(stdout="5 5 * * * old # netdocit-scan\n"),
+                    _done(1, stderr="write failed"),
+                    _done(),
+                    _done(),
+                ],
+            ),
+            (
+                "read-fails",
+                [
+                    _done(),
+                    _done(),
+                    _done(),
+                    _done(),
+                    _done(1, stderr="crontab: permission denied"),
+                    _done(),
+                    _done(),
+                ],
+            ),
+        )
+        for label, responses in cases:
+            with self.subTest(case=label):
+                self.run.reset_mock()
+                self.run.side_effect = responses
+
+                self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "failed")
+
+                self.assertEqual(
+                    self.commands()[-2:],
+                    [
+                        ["systemctl", "--user", "disable", "--now", "netdocit-scan.timer"],
+                        ["systemctl", "--user", "daemon-reload"],
+                    ],
+                )
+                self.assertFalse((unit_dir / "netdocit-scan.service").exists())
+                self.assertFalse((unit_dir / "netdocit-scan.timer").exists())
+
 
 class TestInstallCronFallback(_InstallCase):
     def setUp(self):
@@ -236,6 +345,47 @@ class TestInstallCronFallback(_InstallCase):
         self.which.side_effect = lambda _name: None
         self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "failed")
         self.run.assert_not_called()
+
+    def test_removes_stale_systemd_files_after_installing_cron(self):
+        unit_dir = self.config / "systemd" / "user"
+        wants_link = unit_dir / "timers.target.wants" / "netdocit-scan.timer"
+        wants_link.parent.mkdir(parents=True)
+        wants_link.write_text("enabled")
+        service_path = unit_dir / "netdocit-scan.service"
+        timer_path = unit_dir / "netdocit-scan.timer"
+        service_path.write_text("old service")
+        timer_path.write_text("old timer")
+        self.run.side_effect = [_done(stdout=""), _done()]
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "cron")
+
+        self.assertFalse(wants_link.exists())
+        self.assertFalse(service_path.exists())
+        self.assertFalse(timer_path.exists())
+
+    def test_restores_previous_crontab_when_systemd_cleanup_fails(self):
+        previous = "0 1 * * * backup.sh\n"
+        self.run.side_effect = [_done(stdout=previous), _done(), _done()]
+
+        with patch.object(ls, "_remove_systemd_files", return_value=False):
+            self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "failed")
+
+        self.assertEqual(
+            self.commands(),
+            [["crontab", "-l"], ["crontab", "-"], ["crontab", "-"]],
+        )
+        self.assertEqual(self.run.call_args.kwargs["input"], previous)
+
+    def test_removes_new_crontab_when_systemd_cleanup_fails(self):
+        self.run.side_effect = [_done(1, stderr="no crontab for user"), _done(), _done()]
+
+        with patch.object(ls, "_remove_systemd_files", return_value=False):
+            self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "failed")
+
+        self.assertEqual(
+            self.commands(),
+            [["crontab", "-l"], ["crontab", "-"], ["crontab", "-r"]],
+        )
 
 
 class TestLinger(unittest.TestCase):
