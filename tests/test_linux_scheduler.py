@@ -123,6 +123,83 @@ class TestInstallSystemd(_InstallCase):
         self.run.assert_not_called()
         self.assertFalse((self.config / "systemd").exists())
 
+    def test_restart_failure_rolls_back_fresh_install_without_cron_fallback(self):
+        unit_dir = self.config / "systemd" / "user"
+        wants_link = unit_dir / "timers.target.wants" / "netdocit-scan.timer"
+        wants_link.parent.mkdir(parents=True)
+        wants_link.write_text("enabled")
+        self.run.side_effect = [
+            _done(),
+            _done(),
+            _done(),
+            _done(1, stderr="restart failed"),
+            _done(),
+            _done(),
+        ]
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "failed")
+
+        self.assertEqual(
+            self.commands(),
+            [
+                ["systemctl", "--user", "show-environment"],
+                ["systemctl", "--user", "daemon-reload"],
+                ["systemctl", "--user", "enable", "netdocit-scan.timer"],
+                ["systemctl", "--user", "restart", "netdocit-scan.timer"],
+                ["systemctl", "--user", "disable", "--now", "netdocit-scan.timer"],
+                ["systemctl", "--user", "daemon-reload"],
+            ],
+        )
+        self.assertFalse((unit_dir / "netdocit-scan.service").exists())
+        self.assertFalse((unit_dir / "netdocit-scan.timer").exists())
+        self.assertFalse(wants_link.exists())
+
+    def test_daemon_reload_or_enable_failure_fails_closed_and_cleans_units(self):
+        unit_dir = self.config / "systemd" / "user"
+        for failing_step, responses in (
+            ("daemon-reload", [_done(), _done(1), _done(), _done()]),
+            ("enable", [_done(), _done(), _done(1), _done(), _done()]),
+        ):
+            with self.subTest(step=failing_step):
+                self.run.reset_mock()
+                self.run.side_effect = responses
+
+                self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "failed")
+
+                self.assertFalse(any(cmd[0] == "crontab" for cmd in self.commands()))
+                self.assertFalse((unit_dir / "netdocit-scan.service").exists())
+                self.assertFalse((unit_dir / "netdocit-scan.timer").exists())
+
+    def test_restart_failure_restores_previous_units_without_disabling(self):
+        unit_dir = self.config / "systemd" / "user"
+        unit_dir.mkdir(parents=True)
+        service_path = unit_dir / "netdocit-scan.service"
+        timer_path = unit_dir / "netdocit-scan.timer"
+        service_path.write_text("old service")
+        timer_path.write_text("old timer")
+        self.run.side_effect = [
+            _done(),
+            _done(),
+            _done(),
+            _done(1, stderr="restart failed"),
+            _done(),
+        ]
+
+        self.assertEqual(ls.install("08:30", WORKDIR, ARGV), "failed")
+
+        self.assertEqual(
+            self.commands(),
+            [
+                ["systemctl", "--user", "show-environment"],
+                ["systemctl", "--user", "daemon-reload"],
+                ["systemctl", "--user", "enable", "netdocit-scan.timer"],
+                ["systemctl", "--user", "restart", "netdocit-scan.timer"],
+                ["systemctl", "--user", "daemon-reload"],
+            ],
+        )
+        self.assertEqual(service_path.read_text(), "old service")
+        self.assertEqual(timer_path.read_text(), "old timer")
+
 
 class TestInstallCronFallback(_InstallCase):
     def setUp(self):

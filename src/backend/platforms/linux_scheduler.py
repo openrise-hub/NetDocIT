@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from contextlib import suppress
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Literal
 
@@ -111,17 +112,58 @@ def _systemd_user_available() -> bool:
         return False
 
 
-def _install_systemd(hour: int, minute: int, working_dir: PurePath, argv: list[str]) -> bool:
-    unit_dir = _config_home() / "systemd" / "user"
+def _systemd_unit_dir() -> Path:
+    return _config_home() / "systemd" / "user"
+
+
+def _read_optional_text(path: Path) -> str | None:
+    return path.read_text() if path.exists() else None
+
+
+def _restore_unit_file(path: Path, previous: str | None) -> None:
+    if previous is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_text(previous)
+
+
+def _rollback_systemd(unit_dir: Path, prev_service: str | None, prev_timer: str | None) -> None:
     timer = f"{UNIT_NAME}.timer"
+    if prev_timer is None:
+        with suppress(OSError, subprocess.SubprocessError):
+            _run(["systemctl", "--user", "disable", "--now", timer])
+        with suppress(OSError):
+            (unit_dir / "timers.target.wants" / timer).unlink(missing_ok=True)
+    with suppress(OSError):
+        _restore_unit_file(unit_dir / f"{UNIT_NAME}.service", prev_service)
+    with suppress(OSError):
+        _restore_unit_file(unit_dir / timer, prev_timer)
+    with suppress(OSError, subprocess.SubprocessError):
+        _run(["systemctl", "--user", "daemon-reload"])
+
+
+def _install_systemd(hour: int, minute: int, working_dir: PurePath, argv: list[str]) -> bool:
+    unit_dir = _systemd_unit_dir()
+    service_path = unit_dir / f"{UNIT_NAME}.service"
+    timer = f"{UNIT_NAME}.timer"
+    timer_path = unit_dir / timer
     try:
         unit_dir.mkdir(parents=True, exist_ok=True)
-        (unit_dir / f"{UNIT_NAME}.service").write_text(service_unit(working_dir, argv))
-        (unit_dir / timer).write_text(timer_unit(hour, minute))
-        steps = (["daemon-reload"], ["enable", timer], ["restart", timer])
-        return all(_run(["systemctl", "--user", *step]).returncode == 0 for step in steps)
-    except (OSError, subprocess.SubprocessError):
+        prev_service = _read_optional_text(service_path)
+        prev_timer = _read_optional_text(timer_path)
+    except OSError:
         return False
+    try:
+        service_path.write_text(service_unit(working_dir, argv))
+        timer_path.write_text(timer_unit(hour, minute))
+        steps = (["daemon-reload"], ["enable", timer], ["restart", timer])
+        installed = all(_run(["systemctl", "--user", *step]).returncode == 0 for step in steps)
+    except (OSError, subprocess.SubprocessError):
+        installed = False
+    if installed:
+        return True
+    _rollback_systemd(unit_dir, prev_service, prev_timer)
+    return False
 
 
 def _read_crontab() -> str:
@@ -151,8 +193,8 @@ def install(time_str: str, working_dir: PurePath, argv: list[str]) -> InstallRes
     if not argv or not argv[0].strip() or not PurePosixPath(argv[0]).is_absolute():
         return "failed"
     hour, minute = parsed
-    if _systemd_user_available() and _install_systemd(hour, minute, working_dir, argv):
-        return "systemd"
+    if _systemd_user_available():
+        return "systemd" if _install_systemd(hour, minute, working_dir, argv) else "failed"
     if _install_cron(hour, minute, working_dir, argv):
         return "cron"
     return "failed"
