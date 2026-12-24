@@ -116,6 +116,13 @@ class TestInstallSystemd(_InstallCase):
         self.run.assert_not_called()
         self.assertFalse((self.config / "systemd").exists())
 
+    def test_invalid_executable_changes_nothing(self):
+        for bad_argv in ([], ["", "run"], ["uv", "run", "netdocit", "scan"]):
+            with self.subTest(argv=bad_argv):
+                self.assertEqual(ls.install("08:30", WORKDIR, bad_argv), "failed")
+        self.run.assert_not_called()
+        self.assertFalse((self.config / "systemd").exists())
+
 
 class TestInstallCronFallback(_InstallCase):
     def setUp(self):
@@ -159,6 +166,10 @@ class TestLinger(unittest.TestCase):
     def test_linger_enabled(self, _run):
         self.assertTrue(ls.linger_enabled())
 
+    @patch.object(ls.subprocess, "run", return_value=_done(returncode=1, stdout="yes\n"))
+    def test_nonzero_loginctl_reports_no_linger(self, _run):
+        self.assertFalse(ls.linger_enabled())
+
     @patch.object(ls.subprocess, "run", side_effect=FileNotFoundError("loginctl"))
     def test_missing_loginctl_reports_no_linger(self, _run):
         self.assertFalse(ls.linger_enabled())
@@ -198,10 +209,22 @@ class TestInstallSchedulerOnLinux(unittest.TestCase):
 
         with (
             patch("src.backend.platforms.host_os", return_value="linux"),
+            patch("src.backend.platforms.linux.shutil.which", return_value="/opt/uv"),
             patch.object(ls, "install", return_value="systemd"),
             patch.object(ls, "linger_enabled", return_value=False),
         ):
             self.assertEqual(app_main.install_scheduler("09:15"), "systemd-session")
+
+    def test_missing_uv_fails_without_calling_scheduler(self):
+        from src import main as app_main
+
+        with (
+            patch("src.backend.platforms.host_os", return_value="linux"),
+            patch("src.backend.platforms.linux.shutil.which", return_value=None),
+            patch.object(ls, "install") as install,
+        ):
+            self.assertEqual(app_main.install_scheduler("09:15"), "failed")
+        install.assert_not_called()
 
     def test_unsupported_platform_fails_without_admin_prompt(self):
         from src import main as app_main

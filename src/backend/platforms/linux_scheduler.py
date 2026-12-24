@@ -12,7 +12,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Literal
 
 UNIT_NAME = "netdocit-scan"
@@ -148,6 +148,8 @@ def install(time_str: str, working_dir: PurePath, argv: list[str]) -> InstallRes
     parsed = parse_time(time_str)
     if parsed is None:
         return "failed"
+    if not argv or not argv[0].strip() or not PurePosixPath(argv[0]).is_absolute():
+        return "failed"
     hour, minute = parsed
     if _systemd_user_available() and _install_systemd(hour, minute, working_dir, argv):
         return "systemd"
@@ -162,4 +164,4 @@ def linger_enabled() -> bool:
         shown = _run(["loginctl", "show-user", getpass.getuser(), "--property=Linger", "--value"])
     except (OSError, subprocess.SubprocessError):
         return False
-    return shown.stdout.strip() == "yes"
+    return shown.returncode == 0 and shown.stdout.strip() == "yes"

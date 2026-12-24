@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import shutil
 from contextlib import AbstractContextManager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .. import remote_windows
 from ..host_os import HostOS
@@ -39,7 +39,11 @@ class LinuxPlatform:
 
         systemd timers and cron run with a minimal ``PATH``, so the ``uv`` found now is pinned.
         """
-        uv = shutil.which("uv") or "uv"
+        uv = shutil.which("uv")
+        if uv is None:
+            return "failed"
+        if not PurePosixPath(uv).is_absolute():
+            uv = str(Path(uv).resolve())
         result = linux_scheduler.install(time_str, working_dir, [uv, *scan_args])
         if result == "systemd" and not linux_scheduler.linger_enabled():
             return "systemd-session"
