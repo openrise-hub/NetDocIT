@@ -83,6 +83,11 @@ class TestCliCommandSmoke(unittest.TestCase):
 
             mock_run_reporting.assert_called_once_with()
 
+    def test_web_host_option_is_available(self):
+        app_main = self._load_main_module()
+        args = app_main._build_parser().parse_args(["web", "--host", "192.0.2.10"])
+        self.assertEqual(args.host, "192.0.2.10")
+
 
 if __name__ == "__main__":
     unittest.main()

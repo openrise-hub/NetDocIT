@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+from html import escape
 
 import networkx as nx
 from pyvis.network import Network
@@ -14,6 +15,10 @@ from ..backend.netaddr import DEFAULT_ROUTE_NETWORK
 
 _HOST_NODE = "Host"
 _SUBNET_STYLE = {"type": "subnet", "shape": "database", "color": "#2ecc71", "size": 25}
+
+
+def _html(value: object) -> str:
+    return escape(str(value), quote=True)
 
 
 class TopologyManager:
@@ -111,8 +116,9 @@ class TopologyManager:
             shape="box" if is_windows else "triangle",
             color="#9b59b6" if is_windows else "#f1c40f",
             title=(
-                f"IP: {ip}<br>MAC: {device.get('mac', 'Unknown')}<br>"
-                f"Vendor: {device.get('vendor', 'Unknown')}<br>OS: {device.get('os', 'Unknown')}"
+                f"IP: {_html(ip)}<br>MAC: {_html(device.get('mac', 'Unknown'))}<br>"
+                f"Vendor: {_html(device.get('vendor', 'Unknown'))}<br>"
+                f"OS: {_html(device.get('os', 'Unknown'))}"
             ),
             size=15,
         )
@@ -131,7 +137,7 @@ class TopologyManager:
                 shape="ellipse",
                 color="#8e44ad" if state == "certain" else "#d35400",
                 placement_state=state,
-                title=f"Asset: {label}<br>State: {state}",
+                title=f"Asset: {_html(label)}<br>State: {_html(state)}",
             )
             primary = placement.get("primary")
             edges = [("primary", primary)] if isinstance(primary, dict) else []

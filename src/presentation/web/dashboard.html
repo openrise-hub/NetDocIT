@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NetDocIT — Network Inventory</title>
+<title>NetDocIT - Network Inventory</title>
 <style>
 :root {
   --bg: #0d1117;
@@ -36,6 +36,7 @@ header .status { font-size: 12px; padding: 3px 10px; border-radius: 12px; font-w
 .status.completed { background: #1b2a1b; color: var(--green) }
 .status.error { background: #2a1010; color: var(--red) }
 @keyframes pulse { 0%,100% { opacity:1 } 50% { opacity:0.5 } }
+@media (prefers-reduced-motion: reduce) { .status.scanning { animation: none } }
 main { max-width: 1400px; margin: 0 auto; padding: 20px 24px }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 20px }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px }
@@ -65,7 +66,7 @@ main { max-width: 1400px; margin: 0 auto; padding: 20px 24px }
 table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 8px; overflow: hidden }
 th, td { padding: 8px 14px; text-align: left; white-space: nowrap }
 th { background: #1c2128; font-weight: 600; font-size: 12px; color: var(--dim); text-transform: uppercase;
-  cursor: pointer; user-select: none; position: sticky; top: 54px }
+  cursor: pointer; user-select: none; position: sticky; top: 54px; z-index: 2 }
 th:hover { color: var(--text) }
 th .sort-arrow { margin-left: 4px; opacity: 0.4 }
 th .sort-arrow.active { opacity: 1; color: var(--accent) }
@@ -79,6 +80,7 @@ td.actions button {
   color: var(--dim); padding: 2px 8px; font-size: 11px; cursor: pointer; margin-right: 2px
 }
 td.actions button:hover { color: var(--text); border-color: var(--accent) }
+td.actions button:disabled { opacity: 0.4; cursor: not-allowed; border-color: var(--border) }
 .empty { text-align: center; padding: 60px 20px; color: var(--dim) }
 .empty p { font-size: 16px }
 .scan-phase { font-size: 12px; color: var(--dim) }
@@ -88,17 +90,17 @@ td.actions button:hover { color: var(--text); border-color: var(--accent) }
 
 <header>
   <h1>NetDocIT</h1>
-  <span id="status" class="status idle">IDLE</span>
+  <span id="status" class="status idle" aria-live="polite">IDLE</span>
   <span style="flex:1"></span>
   <span id="clock" style="color:var(--dim);font-size:12px"></span>
 </header>
 
 <main>
   <div class="cards">
-    <div class="card"><div class="num" id="card-total">—</div><div class="label">Devices</div></div>
-    <div class="card"><div class="num" id="card-windows">—</div><div class="label">Windows</div></div>
-    <div class="card"><div class="num" id="card-appliances">—</div><div class="label">Appliances</div></div>
-    <div class="card"><div class="num" id="card-subnets">—</div><div class="label">Subnets</div></div>
+    <div class="card"><div class="num" id="card-total">-</div><div class="label">Devices</div></div>
+    <div class="card"><div class="num" id="card-windows">-</div><div class="label">Windows</div></div>
+    <div class="card"><div class="num" id="card-appliances">-</div><div class="label">Appliances</div></div>
+    <div class="card"><div class="num" id="card-subnets">-</div><div class="label">Subnets</div></div>
   </div>
 
   <div class="bar">
@@ -109,20 +111,20 @@ td.actions button:hover { color: var(--text); border-color: var(--accent) }
       <option value="aggressive">Aggressive</option>
     </select>
     <div class="progress-bar"><div class="fill" id="progress-fill"></div></div>
-    <span id="scan-phase" class="scan-phase"></span>
+    <span id="scan-phase" class="scan-phase" aria-live="polite"></span>
     <input type="text" id="search" placeholder="Search IP / hostname / vendor..." oninput="renderTable()">
-    <button class="export" onclick="window.open('/api/export/csv')" title="Download CSV">CSV</button>
-    <button class="export" onclick="window.open('/api/export/json')" title="Download JSON">JSON</button>
+    <button class="export" onclick="window.open('/api/export/csv', '_blank', 'noopener,noreferrer')" title="Download CSV">CSV</button>
+    <button class="export" onclick="window.open('/api/export/json', '_blank', 'noopener,noreferrer')" title="Download JSON">JSON</button>
   </div>
 
   <table id="dev-table">
     <thead>
       <tr>
-        <th onclick="sortTable('ip')">IP <span class="sort-arrow">&#9650;</span></th>
-        <th onclick="sortTable('mac')">MAC</th>
-        <th onclick="sortTable('hostname')">Hostname</th>
-        <th onclick="sortTable('os')">OS <span class="sort-arrow">&#9650;</span></th>
-        <th onclick="sortTable('vendor')">Vendor</th>
+        <th data-col="ip" tabindex="0" role="button" aria-sort="ascending">IP <span class="sort-arrow active">&#9650;</span></th>
+        <th data-col="mac" tabindex="0" role="button" aria-sort="none">MAC <span class="sort-arrow">&#9650;</span></th>
+        <th data-col="hostname" tabindex="0" role="button" aria-sort="none">Hostname <span class="sort-arrow">&#9650;</span></th>
+        <th data-col="os" tabindex="0" role="button" aria-sort="none">OS <span class="sort-arrow">&#9650;</span></th>
+        <th data-col="vendor" tabindex="0" role="button" aria-sort="none">Vendor <span class="sort-arrow">&#9650;</span></th>
         <th>Actions</th>
       </tr>
     </thead>
@@ -136,8 +138,45 @@ let devices = [], liveDevices = [], sortCol = 'ip', sortAsc = true;
 
 function $(id) { return document.getElementById(id) }
 
+function showError(message) {
+  const status = $('status');
+  status.textContent = 'ERROR';
+  status.className = 'status error';
+  $('scan-phase').textContent = message;
+}
+
+function isValidIPv4(value) {
+  const parts = value.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every(part => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
+}
+
+function isValidIPv6(value) {
+  if (!value || !value.includes(':') || !/^[0-9a-fA-F:]+$/.test(value)) return false;
+  if (value.includes(':::')) return false;
+  const doubleColon = value.split('::');
+  if (doubleColon.length > 2) return false;
+  const groups = value.split(':').filter(Boolean);
+  if (groups.some(group => group.length > 4)) return false;
+  return doubleColon.length === 2 ? groups.length < 8 : groups.length === 8;
+}
+
+function isValidIP(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return isValidIPv4(trimmed) || isValidIPv6(trimmed);
+}
+
+function formatHostForUrl(ip) {
+  return ip.includes(':') ? '[' + ip + ']' : ip;
+}
+
 async function fetchJSON(url) {
   const r = await fetch(url);
+  if (!r.ok) {
+    const errBody = await r.json().catch(() => ({}));
+    throw new Error(errBody.error || `Request failed (${r.status})`);
+  }
   return r.json();
 }
 
@@ -147,7 +186,9 @@ async function loadDevices() {
     devices = data.devices || [];
     liveDevices = data.live || [];
     renderTable();
-  } catch(e) {}
+  } catch (e) {
+    showError(e.message || 'Failed to load devices');
+  }
 }
 
 async function loadSummary() {
@@ -157,10 +198,42 @@ async function loadSummary() {
     $('card-windows').textContent = s.windows_count || 0;
     $('card-appliances').textContent = s.appliance_count || 0;
     $('card-subnets').textContent = s.subnet_count || 0;
-  } catch(e) {}
+  } catch (e) {
+    showError(e.message || 'Failed to load summary');
+  }
+}
+
+function computeProgress(s) {
+  const phase = String(s.phase || '');
+  if (phase === 'completed') return 100;
+  if (phase === 'starting') return 10;
+  if (phase === 'icmp_ping_sweep') return 25;
+  if (phase === 'scan_targets_found') return 45;
+  if (phase === 'tcp_port_scan') return 60;
+  if (phase === 'host_details_ready') {
+    const found = Number(s.found) || 0;
+    const enriched = Number(s.enriched) || 0;
+    if (found > 0) {
+      return Math.min(95, 65 + Math.round((enriched / found) * 30));
+    }
+    return 80;
+  }
+  return 15;
 }
 
 let scanPoll = null;
+function stopPolling() {
+  if (scanPoll !== null) {
+    clearInterval(scanPoll);
+    scanPoll = null;
+  }
+}
+
+function beginPolling() {
+  stopPolling();
+  scanPoll = setInterval(pollScan, 800);
+}
+
 async function pollScan() {
   try {
     const s = await fetchJSON('/api/scan/status');
@@ -168,38 +241,61 @@ async function pollScan() {
     const status = $('status');
     const fill = $('progress-fill');
     if (s.running) {
-      status.textContent = 'SCANNING'; status.className = 'status scanning';
-      fill.style.width = s.phase === 'completed' ? '100%' : '60%';
+      status.textContent = 'SCANNING';
+      status.className = 'status scanning';
+      fill.style.width = `${computeProgress(s)}%`;
     } else if (s.phase === 'completed') {
-      status.textContent = 'DONE'; status.className = 'status completed';
+      status.textContent = 'DONE';
+      status.className = 'status completed';
       fill.style.width = '100%';
       $('btn-scan').disabled = false;
-      clearInterval(scanPoll); scanPoll = null;
-      loadDevices(); loadSummary();
-      setTimeout(() => { status.textContent = 'IDLE'; status.className = 'status idle'; fill.style.width = '0%'; $('scan-phase').textContent = '' }, 3000);
+      stopPolling();
+      loadDevices();
+      loadSummary();
+      setTimeout(() => {
+        status.textContent = 'IDLE';
+        status.className = 'status idle';
+        fill.style.width = '0%';
+        $('scan-phase').textContent = '';
+      }, 3000);
     } else if (s.phase === 'error') {
-      status.textContent = 'ERROR'; status.className = 'status error';
+      showError(s.error || 'Scan failed');
       fill.style.width = '0%';
-      $('scan-phase').textContent = s.error || 'error';
       $('btn-scan').disabled = false;
-      clearInterval(scanPoll); scanPoll = null;
+      stopPolling();
     }
-  } catch(e) {}
+  } catch (e) {
+    showError(e.message || 'Could not poll scan status');
+    $('btn-scan').disabled = false;
+    stopPolling();
+  }
 }
 
 async function startScan() {
   const profile = $('profile-select').value;
   $('btn-scan').disabled = true;
-  $('status').textContent = 'SCANNING'; $('status').className = 'status scanning';
+  $('status').textContent = 'SCANNING';
+  $('status').className = 'status scanning';
   $('progress-fill').style.width = '5%';
   try {
-    await fetch('/api/scan/start', {
+    const response = await fetch('/api/scan/start', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({profile})
     });
-    scanPoll = setInterval(pollScan, 800);
-  } catch(e) {
+    const result = await response.json().catch(() => ({}));
+    if (response.status === 409) {
+      $('scan-phase').textContent = 'Scan already running; attaching to status';
+      beginPolling();
+      return;
+    }
+    if (!response.ok) {
+      throw new Error(result.error || `scan request failed (${response.status})`);
+    }
+    beginPolling();
+  } catch (e) {
+    showError(e.message || 'Could not start scan');
+    $('progress-fill').style.width = '0%';
     $('btn-scan').disabled = false;
   }
 }
@@ -207,6 +303,38 @@ async function startScan() {
 function sortTable(col) {
   if (sortCol === col) sortAsc = !sortAsc; else { sortCol = col; sortAsc = true }
   renderTable();
+}
+
+function initSortHeaders() {
+  document.querySelectorAll('th[data-col]').forEach(th => {
+    const col = th.dataset.col;
+    th.addEventListener('click', () => sortTable(col));
+    th.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        sortTable(col);
+      }
+    });
+  });
+}
+
+function appendCell(row, className, value) {
+  const cell = document.createElement('td');
+  cell.className = className;
+  cell.textContent = String(value);
+  row.appendChild(cell);
+  return cell;
+}
+
+function appendAction(container, label, title, handler, disabled) {
+  const button = document.createElement('button');
+  button.textContent = label;
+  button.title = title;
+  button.disabled = Boolean(disabled);
+  if (!button.disabled) {
+    button.addEventListener('click', handler);
+  }
+  container.appendChild(button);
 }
 
 function renderTable() {
@@ -229,45 +357,65 @@ function renderTable() {
   if (!sortAsc) rows.reverse();
 
   const tbody = $('dev-body');
-  tbody.innerHTML = rows.map(d => `
-    <tr>
-      <td class="ip" onclick="copyIP('${d.ip}')" title="Click to copy">${d.ip||'—'}</td>
-      <td class="mac">${d.mac||'—'}</td>
-      <td>${d.hostname||'—'}</td>
-      <td>${d.os||'Unknown'}</td>
-      <td>${d.vendor||'Unknown'}</td>
-      <td class="actions">
-        <button onclick="rdpTo('${d.ip}')" title="Remote Desktop">RDP</button>
-        <button onclick="httpTo('${d.ip}')" title="Open in browser">HTTP</button>
-        <button onclick="httpsTo('${d.ip}')" title="Open HTTPS">HTTPS</button>
-      </td>
-    </tr>
-  `).join('');
+  tbody.replaceChildren();
+  rows.forEach(d => {
+    const rawIP = String(d.ip || '').trim();
+    const validIP = isValidIP(rawIP);
+    const row = document.createElement('tr');
 
+    const ipCell = appendCell(row, 'ip', d.ip || '-');
+    ipCell.title = 'Click to copy';
+    ipCell.addEventListener('click', () => copyIP(rawIP));
+    appendCell(row, 'mac', d.mac || '-');
+    appendCell(row, '', d.hostname || '-');
+    appendCell(row, '', d.os || 'Unknown');
+    appendCell(row, '', d.vendor || 'Unknown');
+
+    const actions = document.createElement('td');
+    actions.className = 'actions';
+    appendAction(actions, 'RDP', 'Remote Desktop', () => rdpTo(rawIP), !validIP);
+    appendAction(actions, 'HTTP', 'Open in browser', () => httpTo(rawIP), !validIP);
+    appendAction(actions, 'HTTPS', 'Open HTTPS', () => httpsTo(rawIP), !validIP);
+    row.appendChild(actions);
+    tbody.appendChild(row);
+  });
   $('empty-msg').style.display = rows.length ? 'none' : 'block';
-  document.querySelectorAll('.sort-arrow').forEach(a => { a.classList.remove('active'); a.textContent = '\u25B4' });
-  const arrows = document.querySelectorAll('th .sort-arrow');
-  [].forEach.call(arrows, (a,i) => {
-    const cols = ['ip','mac','hostname','os','vendor'];
-    if (cols[i] === sortCol) { a.classList.add('active'); a.textContent = sortAsc ? '\u25B2' : '\u25BC' }
+  document.querySelectorAll('th[data-col]').forEach(th => {
+    const active = th.dataset.col === sortCol;
+    th.setAttribute('aria-sort', active ? (sortAsc ? 'ascending' : 'descending') : 'none');
+    const arrow = th.querySelector('.sort-arrow');
+    if (arrow) {
+      arrow.classList.toggle('active', active);
+      arrow.textContent = active ? (sortAsc ? '\u25B2' : '\u25BC') : '\u25B4';
+    }
   });
 }
 
 function copyIP(ip) {
+  if (!ip) return;
   navigator.clipboard.writeText(ip).then(() => {}).catch(() => {});
 }
 
 function rdpTo(ip) {
-  window.open('rdp://full+address=' + ip, '_blank');
+  if (!isValidIP(ip)) return;
+  window.open('rdp://full+address=' + encodeURIComponent(ip), '_blank', 'noopener,noreferrer');
   const a = document.createElement('a');
-  a.href = 'data:text/plain,Start-Process mstsc -ArgumentList "/v:' + ip + '"';
+  a.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent('Start-Process mstsc -ArgumentList "/v:' + ip + '"');
   a.download = 'rdp-launch.ps1';
   a.click();
 }
 
-function httpTo(ip) { window.open('http://'+ip, '_blank') }
-function httpsTo(ip) { window.open('https://'+ip, '_blank') }
+function httpTo(ip) {
+  if (!isValidIP(ip)) return;
+  window.open('http://' + formatHostForUrl(ip), '_blank', 'noopener,noreferrer');
+}
 
+function httpsTo(ip) {
+  if (!isValidIP(ip)) return;
+  window.open('https://' + formatHostForUrl(ip), '_blank', 'noopener,noreferrer');
+}
+
+initSortHeaders();
 setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString() }, 1000);
 loadDevices();
 loadSummary();

@@ -145,6 +145,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "-t", "--time", default=_DEFAULT_SCHEDULE_TIME, help="Time for daily schedule (HH:mm)"
     )
     parser.add_argument("--timeout", type=float, help="Script timeout override in seconds")
+    parser.add_argument(
+        "--host",
+        help="Web dashboard bind host; defaults to 127.0.0.1",
+    )
     parser.add_argument("-c", "--community", help="SNMP community string override")
     parser.add_argument(
         "-p",
@@ -426,7 +430,7 @@ def _dispatch(command: Command, args: argparse.Namespace) -> None:
             _show_logs(clear=clear)
         case Web():
             _say("\nLaunching web dashboard...")
-            start_server(open_browser=True)
+            start_server(host=args.host or "127.0.0.1", open_browser=True)
         case Schedule(time=schedule_time):
             _run_schedule(schedule_time, args)
         case UpdateVendors():
