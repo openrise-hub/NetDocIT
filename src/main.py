@@ -3,22 +3,18 @@
 from __future__ import annotations
 
 import argparse
-import ctypes
 import logging
-import os
 import sqlite3
-import subprocess
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 import rich.live
 from rich.console import Console
 from rich.table import Table
 from typing_extensions import assert_never
 
-from .backend import database
+from .backend import database, platforms
 from .backend.database import (
     add_log_entry,
     clear_logs,
@@ -32,6 +28,7 @@ from .backend.database import (
 from .backend.discovery import discover_all
 from .backend.ingestion import ingest_live_data
 from .backend.json_types import JsonDict
+from .backend.platforms import SchedulerResult
 from .backend.runtime_paths import runtime_path
 from .backend.vendor_db_builder import update_vendor_database
 from .presentation.exporter import MarkdownGenerator, RunMetadata
@@ -44,9 +41,6 @@ __version__ = "0.1.0"
 
 logger = logging.getLogger(__name__)
 
-SchedulerResult = bool | Literal["E_ADMIN"]
-
-_SCHEDULED_TASK_NAME = "NetDocIT-DailyDiscovery"
 _DEFAULT_SCHEDULE_TIME = "08:00"
 _LOG_TABLE_ROWS = 50
 _DASHBOARD_LOG_ROWS = 20
@@ -294,45 +288,16 @@ def run_reporting() -> None:
 # ---- scheduling ---------------------------------------------------------------------
 
 
-def is_admin() -> bool:
-    """Elevated Windows session; always ``False`` where ``ctypes.windll`` does not exist."""
-    windll = getattr(ctypes, "windll", None)
-    return windll is not None and bool(windll.shell32.IsUserAnAdmin())
-
-
 def install_scheduler(
     time_str: str = _DEFAULT_SCHEDULE_TIME,
     profile: str = "safe",
     timeout_seconds: float | None = None,
 ) -> SchedulerResult:
-    """Register a daily Windows Task Scheduler job; ``"E_ADMIN"`` when not elevated."""
-    if not is_admin():
-        return "E_ADMIN"
-    command = f"uv run netdocit scan --quiet --profile {profile}"
+    """Register a daily ``scan`` with the OS scheduler (Task Scheduler, systemd or cron)."""
+    arguments = ["run", "netdocit", "scan", "--quiet", "--profile", profile]
     if timeout_seconds is not None:
-        command += f" --timeout {timeout_seconds:g}"
-    task = f'cmd /c "cd /d {os.getcwd()} && {command}"'
-    try:
-        subprocess.run(
-            [
-                "schtasks",
-                "/create",
-                "/tn",
-                _SCHEDULED_TASK_NAME,
-                "/tr",
-                task,
-                "/sc",
-                "daily",
-                "/st",
-                time_str,
-                "/f",
-            ],
-            check=True,
-            capture_output=True,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return False
-    return True
+        arguments += ["--timeout", f"{timeout_seconds:g}"]
+    return platforms.current().install_daily_scan(time_str, Path.cwd(), arguments)
 
 
 # ---- command handlers ---------------------------------------------------------------
@@ -414,14 +379,26 @@ def _run_schedule(schedule_time: str, args: argparse.Namespace) -> None:
         result = install_scheduler(
             schedule_time, profile=args.profile, timeout_seconds=args.timeout
         )
-    if result is True:
+    if result == "task-scheduler":
         _say(f"\nSuccess: Daily {schedule_time} scan registered in Windows Task Scheduler.")
+    elif result == "systemd":
+        _say(f"\nSuccess: Daily {schedule_time} scan registered as a systemd user timer.")
+    elif result == "systemd-session":
+        _say(
+            f"\nSuccess: Daily {schedule_time} scan registered as a systemd user timer.\n"
+            "Note: it only runs while you are logged in. "
+            "Run `loginctl enable-linger` to run it without a session."
+        )
+    elif result == "cron":
+        _say(f"\nSuccess: Daily {schedule_time} scan registered in your crontab.")
     elif result == "E_ADMIN":
         _say(
             "\n[BOLD RED]ACCESS DENIED:[/BOLD RED] You must run this command from an Administrator terminal (Elevated) to register a background task."
         )
-    else:
+    elif result == "failed":
         _say("\nError: Failed to register task. Check your permissions or system configuration.")
+    else:
+        assert_never(result)
 
 
 def _run_update_vendors(args: argparse.Namespace) -> None:

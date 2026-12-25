@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -147,6 +148,23 @@ class TestVendorDbBuilderAndLookup(unittest.TestCase):
                 self.assertEqual(
                     vendor_lookup.resolve_vendor("70:B3:D5:00:1A:BC"), "Micro Instrumentation Corp."
                 )
+
+    def test_build_script_runs_directly_from_any_directory(self):
+        script = Path(__file__).resolve().parent.parent / "tools" / "build_vendors_db.py"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            fixture_path = Path(tmp_dir) / "manuf"
+            output_path = Path(tmp_dir) / "vendors.sqlite"
+            fixture_path.write_text(SAMPLE_MANUF, encoding="utf-8")
+            args = ["--source", str(fixture_path), "--output", str(output_path)]
+            result = subprocess.run(
+                [sys.executable, str(script), *args],
+                cwd=tmp_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(output_path.exists())
 
     def test_update_vendor_database_falls_back_to_bundled_snapshot_offline(self):
         with tempfile.TemporaryDirectory() as tmp_dir:

@@ -4,9 +4,11 @@ import argparse
 import sys
 from pathlib import Path
 
-from src.backend.vendor_db_builder import update_vendor_database
-
 ROOT = Path(__file__).resolve().parent.parent
+# Running this file directly puts tools/ on sys.path, not the repo root that holds `src`.
+sys.path.insert(0, str(ROOT))
+
+from src.backend.vendor_db_builder import update_vendor_database  # noqa: E402
 
 
 def main() -> int:

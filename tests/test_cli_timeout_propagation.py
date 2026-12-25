@@ -67,7 +67,9 @@ class TestCliTimeoutPropagation(unittest.TestCase):
     def test_schedule_command_forwards_timeout_to_scheduler(self, _mock_init_db):
         app_main = self._load_main_module()
 
-        with patch.object(app_main, "install_scheduler", return_value=True) as mock_install:
+        with patch.object(
+            app_main, "install_scheduler", return_value="task-scheduler"
+        ) as mock_install:
             with patch("sys.argv", ["netdocit", "schedule", "09:15", "--timeout", "30"]):
                 app_main.main()
 
