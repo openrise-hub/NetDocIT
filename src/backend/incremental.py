@@ -1,15 +1,15 @@
-"""Incremental scan support — skip expensive enrichment for stable hosts.
+"""Incremental scan support: skip expensive enrichment for stable hosts.
 
 When a network has been scanned before, most hosts don't change between
 runs.  This module queries the database for previously-observed IPs and
 their temporal state, then splits the target list into:
 
-* **cached** — IPs seen recently and marked stable; skip WMI/SNMP probes,
-  reuse previously-collected host/SMNP data from the database.
-* **fresh**  — everything else; enrich normally with the full pipeline.
+* **cached** - IPs seen recently and marked stable; skip WMI/SNMP probes,
+  reuse previously-collected host/SNMP data from the database.
+* **fresh**  - everything else; enrich normally with the full pipeline.
 
 A light ARP table pre-seed still runs for all targets (essentially free).
-ICMP probing is not skipped — raw sockets make it fast regardless.
+ICMP probing is not skipped; raw sockets make it fast regardless.
 """
 
 from __future__ import annotations

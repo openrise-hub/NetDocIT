@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "netdocit"
 version = "0.1.0"
-description = "Automated network discovery, topology mapping, and inventory reporting for Windows environments"
+description = "Automated network discovery, topology mapping, and inventory reporting for Windows and Linux"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

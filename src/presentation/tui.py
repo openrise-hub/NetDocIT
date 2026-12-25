@@ -283,7 +283,7 @@ class DashboardApp:
         selected_in_page = self.live_scan_selected_index - start
         if not 0 <= selected_in_page < len(page_devices):
             selected_in_page = 0
-        page_label = f"Page {self.live_scan_page + 1}/{total_pages} — {len(visible)} devices"
+        page_label = f"Page {self.live_scan_page + 1}/{total_pages} - {len(visible)} devices"
         return make_live_scan_list(
             page_devices, selected_in_page, self._live_summary_line(), page_label
         )
