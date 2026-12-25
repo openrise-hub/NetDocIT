@@ -1,0 +1,148 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      UV_PYTHON: "3.13"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install uv and locked dependencies
+        run: |
+          python -m pip install --upgrade pip uv
+          uv sync --locked
+
+      - name: Build Windows binary
+        run: uv run --no-sync --with pyinstaller==6.22.3 python tools/build_release.py build --target windows --output-dir dist/release
+
+      - name: Smoke-test Windows binary
+        run: uv run --no-sync python tools/build_release.py smoke-test --artifact dist/release/NetDocIT-windows-x64.exe
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: dist/release/NetDocIT-windows-x64.exe
+          if-no-files-found: error
+
+  build-linux:
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install uv and locked dependencies
+        run: |
+          python -m pip install --upgrade pip uv
+          uv sync --locked
+
+      - name: Build Linux binary
+        run: uv run --no-sync --with pyinstaller==6.22.3 python tools/build_release.py build --target linux --output-dir dist/release
+
+      - name: Smoke-test Linux binary
+        run: uv run --no-sync python tools/build_release.py smoke-test --artifact dist/release/netdocit-linux-x64.tar.gz
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: dist/release/netdocit-linux-x64.tar.gz
+          if-no-files-found: error
+
+  build-python:
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install uv and build distributions
+        run: |
+          python -m pip install --upgrade pip uv
+          uv build --out-dir dist/python
+
+      - name: Smoke-test wheel installation
+        run: |
+          uv venv .smoke-venv
+          uv pip install --python .smoke-venv/bin/python dist/python/*.whl
+          python tools/build_release.py smoke-test --command .smoke-venv/bin/netdocit
+
+      - name: Upload Python artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-python
+          path: dist/python/*
+          if-no-files-found: error
+
+  release:
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-linux, build-python]
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: python tools/build_release.py checksums --input-dir release-assets
+
+      - name: Upload checksums artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-checksums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Create draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${GITHUB_REF_NAME}" release-assets/* --draft --generate-notes --title "${GITHUB_REF_NAME}"
