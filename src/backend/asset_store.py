@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from .asset_identity import known_mac, resolve_canonical_asset
+from .asset_identity import known_mac, known_vendor, resolve_canonical_asset
 from .database import execute_write, fetch_all, get_db_connection
 from .json_types import JsonDict
 from .subnet_placement import resolve_subnet_placement
@@ -39,6 +39,15 @@ def canonical_json(payload: object) -> str:
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
+def _known_mac_or_none(value: object) -> str | None:
+    normalized = known_mac(value)
+    return normalized.upper() if normalized else None
+
+
+def _known_vendor_or_none(value: object) -> str | None:
+    return str(value) if known_vendor(value) else None
+
+
 @dataclass(slots=True)
 class Sighting:
     source: str
@@ -60,9 +69,14 @@ class Sighting:
 
     def absorb(self, other: Sighting) -> None:
         """Fill missing identity fields from a later sighting of the same key."""
-        for name in (*_ALIAS_FIELDS, "ip"):
-            if not getattr(self, name) and getattr(other, name):
-                setattr(self, name, getattr(other, name))
+        if not known_mac(self.mac) and known_mac(other.mac):
+            self.mac = other.mac
+        if not known_vendor(self.vendor) and known_vendor(other.vendor):
+            self.vendor = other.vendor
+        if not self.hostname and other.hostname:
+            self.hostname = other.hostname
+        if not self.ip and other.ip:
+            self.ip = other.ip
         self.payload = other.payload
         if self.source == "probe":
             self.source = other.source
@@ -90,7 +104,13 @@ def upsert_canonical_asset(
             ) VALUES (?, ?, ?, ?, ?, ?, 'resolved', CURRENT_TIMESTAMP)
             ON CONFLICT(canonical_key) DO UPDATE SET
                 preferred_label = excluded.preferred_label,
-                primary_mac = COALESCE(excluded.primary_mac, canonical_assets.primary_mac),
+                primary_mac = COALESCE(
+                    excluded.primary_mac,
+                    CASE
+                        WHEN LOWER(COALESCE(canonical_assets.primary_mac, '')) = 'unknown' THEN NULL
+                        ELSE canonical_assets.primary_mac
+                    END
+                ),
                 primary_vendor = COALESCE(excluded.primary_vendor, canonical_assets.primary_vendor),
                 primary_hostname = COALESCE(excluded.primary_hostname, canonical_assets.primary_hostname),
                 confidence = MAX(canonical_assets.confidence, excluded.confidence),
@@ -376,11 +396,19 @@ def canonical_sightings(summary: JsonDict) -> list[Sighting]:
 
 
 def _merged_labels(matched: JsonDict, sighting: Sighting) -> JsonDict:
+    primary_mac = _known_mac_or_none(matched.get("primary_mac")) or _known_mac_or_none(sighting.mac)
+    primary_vendor = (
+        _known_vendor_or_none(matched.get("primary_vendor"))
+        or _known_vendor_or_none(sighting.vendor)
+        or matched.get("primary_vendor")
+        or sighting.vendor
+    )
+    primary_hostname = matched.get("primary_hostname") or sighting.hostname or sighting.ip
     return {
         "preferred_label": matched.get("preferred_label") or sighting.hostname or sighting.ip,
-        "primary_mac": matched.get("primary_mac") or sighting.mac,
-        "primary_vendor": matched.get("primary_vendor") or sighting.vendor,
-        "primary_hostname": matched.get("primary_hostname") or sighting.hostname,
+        "primary_mac": primary_mac,
+        "primary_vendor": primary_vendor,
+        "primary_hostname": primary_hostname,
     }
 
 
@@ -392,8 +420,13 @@ def _record_resolved_sighting(
     add_asset_sighting(asset_id, sighting)
     for alias_type in _ALIAS_FIELDS:
         alias_value = getattr(sighting, alias_type)
-        if alias_value:
-            add_asset_alias(asset_id, alias_type, alias_value)
+        if not alias_value:
+            continue
+        if alias_type == "mac" and not known_mac(alias_value):
+            continue
+        if alias_type == "vendor" and not known_vendor(alias_value):
+            continue
+        add_asset_alias(asset_id, alias_type, alias_value)
     return {
         "canonical_key": canonical_key,
         **labels,
@@ -417,8 +450,7 @@ def _rebuild_devices_table() -> None:
                 (asset_id,),
             ).fetchone()
             ip = latest[0] if latest else canonical_key
-            # `devices.mac` is UNIQUE: only NULL lets several devices have no known MAC.
-            stored_mac = mac if known_mac(mac) else None
+            stored_mac = _known_mac_or_none(mac)
             devices.append((ip, stored_mac, preferred_label or hostname or ip, "Unknown", vendor))
         conn.executemany(
             "INSERT OR IGNORE INTO devices (ip, mac, hostname, os, vendor) VALUES (?, ?, ?, ?, ?)",

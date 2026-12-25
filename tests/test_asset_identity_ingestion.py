@@ -81,8 +81,15 @@ class TestAssetIdentityIngestion(unittest.TestCase):
     def test_devices_without_a_known_mac_stay_separate(self):
         for mac in ("Unknown", None):
             with self.subTest(mac=mac):
-                database.execute_write("DELETE FROM asset_sightings")
-                database.execute_write("DELETE FROM canonical_assets")
+                for statement in (
+                    "DELETE FROM asset_aliases",
+                    "DELETE FROM asset_temporal_state",
+                    "DELETE FROM asset_lifecycle_events",
+                    "DELETE FROM asset_sightings",
+                    "DELETE FROM canonical_assets",
+                    "DELETE FROM devices",
+                ):
+                    database.execute_write(statement)
                 hosts = [
                     {
                         "ip": f"192.0.2.{n}",
@@ -98,6 +105,128 @@ class TestAssetIdentityIngestion(unittest.TestCase):
 
                 rows = [(row[0], row[1]) for row in database.get_devices_sorted_by_ip()]
                 self.assertEqual(rows, [(host["ip"], "Unknown") for host in hosts])
+
+    def test_unknown_mac_and_generic_vendor_promote_on_later_scan(self):
+        ingestion.ingest_live_data(
+            {
+                "scan_data": [
+                    {
+                        "ip": "192.0.2.1",
+                        "mac": "Unknown",
+                        "hostname": "192.0.2.1",
+                        "vendor": "Generic",
+                    }
+                ],
+                "scan_completion_state": "completed",
+            }
+        )
+        ingestion.ingest_live_data(
+            {
+                "scan_data": [
+                    {
+                        "ip": "192.0.2.1",
+                        "mac": "02:00:5E:00:00:01",
+                        "hostname": "192.0.2.1",
+                        "vendor": "Contoso",
+                    }
+                ],
+                "scan_completion_state": "completed",
+            }
+        )
+
+        self.assertEqual(
+            database.fetch_all("SELECT primary_mac, primary_vendor FROM canonical_assets"),
+            [("02:00:5E:00:00:01", "Contoso")],
+        )
+        self.assertEqual(
+            database.get_devices_sorted_by_ip(),
+            [("192.0.2.1", "02:00:5E:00:00:01", "192.0.2.1", "Unknown", "Contoso")],
+        )
+        self.assertEqual(
+            database.fetch_all(
+                "SELECT alias_value FROM asset_aliases WHERE alias_type = 'mac' "
+                "AND LOWER(alias_value) = 'unknown'"
+            ),
+            [],
+        )
+
+        ingestion.ingest_live_data(
+            {
+                "scan_data": [
+                    {
+                        "ip": "192.0.2.99",
+                        "mac": "02:00:5E:00:00:01",
+                        "hostname": "192.0.2.99",
+                        "vendor": "Contoso",
+                    },
+                    {
+                        "ip": "192.0.2.1",
+                        "mac": "02:00:5E:00:00:02",
+                        "hostname": "192.0.2.1",
+                        "vendor": "Contoso",
+                    },
+                ],
+                "scan_completion_state": "completed",
+            }
+        )
+
+        self.assertEqual(database.fetch_all("SELECT COUNT(*) FROM canonical_assets"), [(2,)])
+        self.assertEqual(
+            [(row[0], row[1]) for row in database.get_devices_sorted_by_ip()],
+            [
+                ("192.0.2.1", "02:00:5E:00:00:02"),
+                ("192.0.2.99", "02:00:5E:00:00:01"),
+            ],
+        )
+
+    def test_devices_without_mac_or_hostname_stay_separate_by_ip(self):
+        hosts = [
+            {"ip": "192.0.2.1", "mac": "Unknown", "vendor": "Detected-Live"},
+            {"ip": "192.0.2.2", "mac": "Unknown", "vendor": "Detected-Live"},
+        ]
+        for _ in range(2):
+            ingestion.ingest_live_data({"scan_data": hosts, "scan_completion_state": "completed"})
+
+        self.assertEqual(database.fetch_all("SELECT COUNT(*) FROM canonical_assets"), [(2,)])
+        self.assertEqual(database.fetch_all("SELECT COUNT(*) FROM asset_temporal_state"), [(2,)])
+        self.assertEqual(
+            [(row[0], row[1]) for row in database.get_devices_sorted_by_ip()],
+            [("192.0.2.1", "Unknown"), ("192.0.2.2", "Unknown")],
+        )
+
+    def test_same_mac_in_different_formats_merges_across_scans(self):
+        ingestion.ingest_live_data(
+            {
+                "scan_data": [
+                    {
+                        "ip": "192.0.2.1",
+                        "mac": "AA-BB-CC-DD-EE-FF",
+                        "hostname": "192.0.2.1",
+                        "vendor": "Contoso",
+                    }
+                ],
+                "scan_completion_state": "completed",
+            }
+        )
+        ingestion.ingest_live_data(
+            {
+                "scan_data": [
+                    {
+                        "ip": "192.0.2.1",
+                        "mac": "aa:bb:cc:dd:ee:ff",
+                        "hostname": "192.0.2.1",
+                        "vendor": "Contoso",
+                    }
+                ],
+                "scan_completion_state": "completed",
+            }
+        )
+
+        self.assertEqual(database.fetch_all("SELECT COUNT(*) FROM canonical_assets"), [(1,)])
+        self.assertEqual(
+            [(row[0], row[1]) for row in database.get_devices_sorted_by_ip()],
+            [("192.0.2.1", "AA:BB:CC:DD:EE:FF")],
+        )
 
 
 if __name__ == "__main__":
