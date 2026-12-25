@@ -4,37 +4,17 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-python -m pip install --upgrade pip
-python -m pip install .
-python -m pip install pyinstaller
-
-if (-not (Test-Path "data\vendors.sqlite")) {
-    python tools\build_vendors_db.py
+uv sync --locked
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
 }
 
-$datas = @(
-    "data;data",
-    "src\backend\scripts;src\backend\scripts",
-    "src\presentation\templates;src\presentation\templates"
-)
+uv run --no-sync --with pyinstaller==6.22.3 python tools/build_release.py build --target windows --output-dir $OutputDir --name NetDocIT.exe
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
 
-$args = @(
-    "-m", "PyInstaller",
-    "--noconfirm",
-    "--clean",
-    "--onefile",
-    "--name", "NetDocIT",
-    "--distpath", $OutputDir,
-    "--hidden-import", "pyvis.network",
-    "--collect-data", "pyvis",
-    "--add-data", $datas[0],
-    "--add-data", $datas[1],
-    "--add-data", $datas[2],
-    "main.py"
-)
-
-python @args
-
-if (Test-Path "NetDocIT.spec") {
-    Remove-Item "NetDocIT.spec" -Force
+uv run --no-sync python tools/build_release.py checksums --input-dir $OutputDir
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
 }

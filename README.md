@@ -14,6 +14,27 @@ For end users using the packaged installer:
 
 - No Python setup required
 
+## Download & Install
+
+Prebuilt binaries and Python distributions are published on [GitHub Releases](https://github.com/openrise-hub/NetDocIT/releases/latest):
+
+- **Windows (x64 standalone):** Download `NetDocIT-windows-x64.exe` and `SHA256SUMS.txt`. Verify the checksum and run directly:
+
+```powershell
+Get-FileHash NetDocIT-windows-x64.exe -Algorithm SHA256
+.\NetDocIT-windows-x64.exe --help
+```
+
+- **Linux (x64 standalone):** Download `netdocit-linux-x64.tar.gz` and `SHA256SUMS.txt`. Verify, extract, and run:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+tar -xzf netdocit-linux-x64.tar.gz
+./netdocit --help
+```
+
+- **Python wheel (cross-platform):** Download `netdocit-*.whl` and install with `pip install netdocit-*.whl` (or `uv tool install netdocit-*.whl`).
+
 ## Installation
 
 Using `uv`:

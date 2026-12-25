@@ -16,7 +16,6 @@ import time
 import webbrowser
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from ...backend.database import (
@@ -29,10 +28,11 @@ from ...backend.database import (
 from ...backend.discovery import discover_all
 from ...backend.ingestion import ingest_live_data
 from ...backend.json_types import JsonDict
+from ...backend.runtime_paths import resource_path
 
 logger = logging.getLogger(__name__)
 
-_DASHBOARD_HTML = Path(__file__).resolve().parent / "dashboard.html"
+_DASHBOARD_HTML = resource_path("src", "presentation", "web", "dashboard.html")
 _DEVICE_FIELDS = ("ip", "mac", "hostname", "os", "vendor")
 _SCAN_PROFILES = frozenset({"safe", "balanced", "aggressive"})
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
