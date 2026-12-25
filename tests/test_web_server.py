@@ -1,13 +1,16 @@
 import csv
 import io
-import json
 import tempfile
 import unittest
+from email.message import Message
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.presentation.exporter import MarkdownGenerator, _embedded_json
 from src.presentation.web.server import (
+    _DashboardServer,
     _Handler,
     _is_loopback_host,
     _scan_lock,
@@ -21,22 +24,37 @@ def _make_handler(
     method: str = "GET",
     body: bytes | None = None,
     headers: dict[str, str] | None = None,
+    *,
+    server_host: str = "127.0.0.1",
+    server_port: int = 8080,
 ):
     """Construct a handler bypassing the real __init__/parse_request chain."""
     h = _Handler.__new__(_Handler)
     h.path = path
     h.command = method
-    h.headers = {"Content-Length": str(len(body or b"")), "Host": "127.0.0.1:8080"}
-    h.headers.update(headers or {})
+    msg = Message()
+    msg["Content-Length"] = str(len(body or b""))
+    msg["Host"] = (
+        f"{server_host}:{server_port}"
+        if ":" not in server_host
+        else f"[{server_host}]:{server_port}"
+    )
+    for key, value in (headers or {}).items():
+        if key in msg:
+            del msg[key]
+        msg[key] = value
+    h.headers = msg
+    h.server = SimpleNamespace(netdocit_host=server_host, netdocit_port=server_port)
     h.rfile = io.BytesIO(body or b"")
     h.wfile = io.BytesIO()
     h.responses = []
+    h.sent_headers = {}
 
     def _send_response(code, message=None):
         h.responses.append(code)
 
     def _send_header(k, v):
-        pass
+        h.sent_headers[k] = v
 
     def _end_headers():
         pass
@@ -44,31 +62,6 @@ def _make_handler(
     h.send_response = _send_response
     h.send_header = _send_header
     h.end_headers = _end_headers
-
-    def _json_response(data, status=200):
-        h.send_response(status)
-        body_out = json.dumps(data, default=str).encode("utf-8")
-        h.send_header("Content-Type", "application/json")
-        h.send_header("Content-Length", str(len(body_out)))
-        h.end_headers()
-        h.wfile.write(body_out)
-
-    def _static_response(ct, content):
-        if isinstance(content, str):
-            content = content.encode("utf-8")
-        h.send_response(200)
-        h.send_header("Content-Type", ct)
-        h.send_header("Content-Length", str(len(content)))
-        h.end_headers()
-        h.wfile.write(content)
-
-    def _read_body():
-        return body or b""
-
-    h._json_response = _json_response
-    h._static_response = _static_response
-    h._read_body = _read_body
-
     return h
 
 
@@ -77,6 +70,7 @@ class TestDashboardServing(unittest.TestCase):
         h = _make_handler("/")
         h._serve_dashboard()
         self.assertIn(200, h.responses)
+        self.assertEqual(h.sent_headers.get("X-Content-Type-Options"), "nosniff")
 
 
 class TestApiDevices(unittest.TestCase):
@@ -161,11 +155,15 @@ class TestApiExportCsv(unittest.TestCase):
     def test_escapes_formula_cells(self, mock_devices):
         mock_devices.return_value = [
             ("=1+1", "+cmd", "-2", "@mention", "\ttext"),
+            (" =1+1", "\n+cmd", "\r@x", "normal", "ok"),
         ]
         h = _make_handler("/api/export/csv")
         h.do_GET()
         rows = list(csv.reader(io.StringIO(h.wfile.getvalue().decode("utf-8"))))
         self.assertEqual(rows[1], ["'=1+1", "'+cmd", "'-2", "'@mention", "'\ttext"])
+        self.assertEqual(rows[2], ["' =1+1", "'\n+cmd", "'\r@x", "normal", "ok"])
+        self.assertIn("attachment", h.sent_headers.get("Content-Disposition", ""))
+        self.assertEqual(h.sent_headers.get("X-Content-Type-Options"), "nosniff")
 
 
 class TestApiExportJson(unittest.TestCase):
@@ -179,6 +177,8 @@ class TestApiExportJson(unittest.TestCase):
         h = _make_handler("/api/export/json")
         h.do_GET()
         self.assertIn(200, h.responses)
+        self.assertIn("attachment", h.sent_headers.get("Content-Disposition", ""))
+        self.assertEqual(h.sent_headers.get("X-Content-Type-Options"), "nosniff")
 
 
 class TestRequestValidation(unittest.TestCase):
@@ -192,17 +192,103 @@ class TestRequestValidation(unittest.TestCase):
         h.do_POST()
         self.assertIn(403, h.responses)
 
+    def test_rejects_null_origin_and_cross_site_fetch(self):
+        for headers in (
+            {"Origin": "null"},
+            {"Sec-Fetch-Site": "cross-site"},
+            {"Referer": "http://evil.example/page"},
+        ):
+            with self.subTest(headers=headers):
+                h = _make_handler(
+                    "/api/scan/start",
+                    method="POST",
+                    body=b'{"profile":"safe"}',
+                    headers=headers,
+                )
+                h.do_POST()
+                self.assertIn(403, h.responses)
+
+    @patch("src.presentation.web.server.threading.Thread")
+    def test_accepts_loopback_aliases_and_same_origin_referer(self, _mock_thread):
+        cases = (
+            ("127.0.0.1", {"Host": "localhost:8080", "Origin": "http://localhost:8080"}),
+            ("::1", {"Host": "[::1]:8080", "Origin": "http://[::1]:8080"}),
+            ("127.0.0.1", {"Referer": "http://127.0.0.1:8080/"}),
+        )
+        for server_host, headers in cases:
+            with self.subTest(server_host=server_host, headers=headers):
+                with _scan_lock:
+                    _scan_state["running"] = False
+                h = _make_handler(
+                    "/api/scan/start",
+                    method="POST",
+                    body=b'{"profile":"safe"}',
+                    headers=headers,
+                    server_host=server_host,
+                )
+                h.do_POST()
+                self.assertIn(202, h.responses)
+        with _scan_lock:
+            _scan_state["running"] = False
+
+    def test_rejects_mismatched_host(self):
+        h = _make_handler(
+            "/api/scan/start",
+            method="POST",
+            body=b'{"profile":"safe"}',
+            headers={"Host": "evil.example:8080"},
+        )
+        h.do_POST()
+        self.assertIn(403, h.responses)
+
     def test_rejects_invalid_json(self):
         h = _make_handler("/api/scan/start", method="POST", body=b"[]")
         h.do_POST()
         self.assertIn(400, h.responses)
 
+    def test_rejects_invalid_content_length(self):
+        for raw_length, expected in (("abc", 400), ("-1", 400), ("70000", 413)):
+            with self.subTest(content_length=raw_length):
+                h = _make_handler(
+                    "/api/scan/start",
+                    method="POST",
+                    body=b'{"profile":"safe"}',
+                    headers={"Content-Length": raw_length},
+                )
+                h.do_POST()
+                self.assertIn(expected, h.responses)
+
+    def test_rejects_invalid_profile_and_timeout(self):
+        payloads = (
+            b'{"profile":"turbo"}',
+            b'{"profile":"safe","timeout":-1}',
+            b'{"profile":"safe","timeout":0}',
+            b'{"profile":"safe","timeout":true}',
+            b'{"profile":"safe","timeout":"nan"}',
+            b'{"profile":"safe","timeout":"inf"}',
+            b'{"profile":"safe","timeout":"bad"}',
+        )
+        for body in payloads:
+            with self.subTest(body=body):
+                h = _make_handler("/api/scan/start", method="POST", body=body)
+                h.do_POST()
+                self.assertIn(400, h.responses)
+
 
 class TestCorsOptions(unittest.TestCase):
-    def test_options_returns_204(self):
+    def test_options_returns_204_without_wildcard_cors(self):
         h = _make_handler("/api/devices", method="OPTIONS")
         h.do_OPTIONS()
         self.assertIn(204, h.responses)
+        self.assertNotIn("Access-Control-Allow-Origin", h.sent_headers)
+
+    @patch("src.presentation.web.server.get_devices_sorted_by_ip", return_value=[])
+    def test_json_response_has_nosniff_and_no_wildcard_cors(self, _mock_devices):
+        h = _make_handler("/api/devices")
+        h.do_GET()
+        self.assertIn(200, h.responses)
+        self.assertNotIn("Access-Control-Allow-Origin", h.sent_headers)
+        self.assertEqual(h.sent_headers.get("X-Content-Type-Options"), "nosniff")
 
 
 class TestNotFound(unittest.TestCase):
@@ -213,6 +299,9 @@ class TestNotFound(unittest.TestCase):
 
 
 class TestSecurityHelpers(unittest.TestCase):
+    def test_dashboard_server_is_threaded(self):
+        self.assertTrue(issubclass(_DashboardServer, ThreadingHTTPServer))
+
     def test_accepts_only_loopback_bind_hosts(self):
         self.assertTrue(_is_loopback_host("127.0.0.1"))
         self.assertTrue(_is_loopback_host("localhost"))
@@ -239,6 +328,38 @@ class TestSecurityHelpers(unittest.TestCase):
             start_server(open_browser=False)
 
         self.assertEqual(bound, [("127.0.0.1", 8080)])
+
+    def test_non_loopback_bind_warns_and_ipv6_url_is_bracketed(self):
+        class FakeServer:
+            def __init__(self, address, _handler):
+                self.server_address = (address[0], 9090)
+
+            def serve_forever(self):
+                raise KeyboardInterrupt
+
+            def shutdown(self):
+                return None
+
+        with (
+            patch("src.presentation.web.server.init_db"),
+            patch("src.presentation.web.server._DashboardServer", FakeServer),
+            patch("src.presentation.web.server.logger.warning") as mock_warn,
+            patch("builtins.print") as mock_print,
+        ):
+            start_server(host="0.0.0.0", port=0, open_browser=False)
+            mock_warn.assert_called_once()
+            printed = " ".join(str(call.args[0]) for call in mock_print.call_args_list if call.args)
+            self.assertIn("Warning:", printed)
+            self.assertIn("http://0.0.0.0:9090", printed)
+
+        with (
+            patch("src.presentation.web.server.init_db"),
+            patch("src.presentation.web.server._DashboardServer", FakeServer),
+            patch("builtins.print") as mock_print,
+        ):
+            start_server(host="::1", port=0, open_browser=False)
+            printed = " ".join(str(call.args[0]) for call in mock_print.call_args_list if call.args)
+            self.assertIn("http://[::1]:9090", printed)
 
     def test_embedded_json_escapes_script_terminators(self):
         serialized = _embedded_json({"sysDescr": "</script><script>alert(1)</script>"})
