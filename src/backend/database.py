@@ -305,7 +305,9 @@ def _ip_sort_key(row: DeviceRow) -> tuple[int, ipaddress.IPv4Address | ipaddress
 
 def get_devices_sorted_by_ip() -> list[DeviceRow]:
     """Return all devices, valid IP addresses first in numeric order."""
-    rows = fetch_all("SELECT ip, COALESCE(mac, 'Unknown'), hostname, os, vendor FROM devices")
+    rows = fetch_all(
+        "SELECT ip, COALESCE(NULLIF(mac, ''), 'Unknown'), hostname, os, vendor FROM devices"
+    )
     return sorted(rows, key=_ip_sort_key)
 
 
