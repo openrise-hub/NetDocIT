@@ -12,7 +12,6 @@ from .vendor_db_builder import ensure_vendor_database
 
 logger = logging.getLogger(__name__)
 
-_CONN: sqlite3.Connection | None = None
 _MIN_MAC_HEX = 6
 _MA_M_HEX = 7
 _MA_S_HEX = 9

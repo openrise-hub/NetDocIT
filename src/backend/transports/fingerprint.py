@@ -34,7 +34,6 @@ def _normalize_banner(raw: str | None) -> str:
 
 
 _BANNER_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    # (service, prefixes, substrings) — first matching rule wins.
     ("ssh", ("ssh-",), ()),
     ("ftp", (), ("ftp",)),
     ("smtp", ("220",), ("smtp", "mail")),
