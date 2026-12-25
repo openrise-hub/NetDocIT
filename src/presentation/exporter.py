@@ -27,6 +27,10 @@ def _timestamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _md_cell(value: object) -> str:
+    return str(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
 def _embedded_json(value: JsonDict | None) -> str:
     if value is None:
         return "{}"
@@ -64,7 +68,10 @@ class MarkdownGenerator:
         self.content.append("| IP Address | Hostname | Manufacturer | OS / Type | MAC Address |")
         self.content.append("|------------|----------|--------------|-----------|-------------|")
         for ip, mac, host, os_val, vendor in devices:
-            self.content.append(f"| {ip} | {host} | {vendor} | {os_val} | {mac} |")
+            self.content.append(
+                f"| {_md_cell(ip)} | {_md_cell(host)} | {_md_cell(vendor)} | "
+                f"{_md_cell(os_val)} | {_md_cell(mac)} |"
+            )
         self.content.append("")
 
     def add_drift_section(self, drift_report: JsonDict | None) -> None:

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.presentation.exporter import MarkdownGenerator, _embedded_json
+from src.presentation.topology import TopologyManager
 from src.presentation.web.server import (
     _DashboardServer,
     _Handler,
@@ -389,6 +390,65 @@ class TestSecurityHelpers(unittest.TestCase):
         self.assertIn("&lt;img src=x onerror=alert(1)&gt;", rendered)
         self.assertNotIn("<img src=x", rendered)
         self.assertNotIn("</script><script>", rendered)
+
+    def test_markdown_table_escapes_pipes_and_newlines(self):
+        generator = MarkdownGenerator()
+        generator.add_device_table(
+            [("192.0.2.1", "AA:BB", "host|name\nline2", "Linux\r\nbox", "Vendor|Inc")]
+        )
+        row = generator.content[3]
+        self.assertEqual(
+            row, r"| 192.0.2.1 | host\|name line2 | Vendor\|Inc | Linux  box | AA:BB |"
+        )
+
+    def test_topology_escapes_html_in_device_and_placement_tooltips(self):
+        manager = TopologyManager()
+        manager.build_from_discovery(
+            {
+                "interfaces": [{"name": "eth0", "ipv4": "192.0.2.1"}],
+                "routes": [{"interface": "eth0", "network": "192.0.2.0"}],
+                "subnets": [{"cidr": "192.0.2.0/24", "tag": "Lab"}],
+                "scan_data": [
+                    {
+                        "ip": "192.0.2.10",
+                        "mac": "<script>1</script>",
+                        "vendor": 'A"B',
+                        "os": "<img>",
+                    }
+                ],
+                "asset_placements": [
+                    {
+                        "canonical_asset_id": 7,
+                        "label": "<b>asset</b>",
+                        "state": "<svg>",
+                        "primary": {"subnet_cidr": "192.0.2.0/24", "rationale": "ok"},
+                    }
+                ],
+            }
+        )
+        dev_title = manager.graph.nodes["dev:192.0.2.10"]["title"]
+        asset_title = manager.graph.nodes["asset:7"]["title"]
+        self.assertIn("&lt;script&gt;1&lt;/script&gt;", dev_title)
+        self.assertIn("A&quot;B", dev_title)
+        self.assertIn("&lt;img&gt;", dev_title)
+        self.assertIn("&lt;b&gt;asset&lt;/b&gt;", asset_title)
+        self.assertIn("&lt;svg&gt;", asset_title)
+
+    def test_dashboard_html_sanitizes_actions_and_accessibility(self):
+        html = Path("src/presentation/web/dashboard.html").read_text(encoding="utf-8")
+        self.assertNotIn("tbody.innerHTML", html)
+        for inline_handler in (
+            'onclick="rdpTo',
+            'onclick="httpTo',
+            'onclick="httpsTo',
+            'onclick="copyIP',
+        ):
+            self.assertNotIn(inline_handler, html)
+        self.assertNotIn("\u2014", html)
+        self.assertIn("isValidIP", html)
+        self.assertIn("noopener,noreferrer", html)
+        self.assertIn('aria-live="polite"', html)
+        self.assertIn("prefers-reduced-motion", html)
 
 
 class TestScanStateFields(unittest.TestCase):
