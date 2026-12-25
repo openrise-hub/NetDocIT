@@ -1,3 +1,7 @@
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
 [project]
 name = "netdocit"
 version = "0.1.0"
@@ -26,6 +30,20 @@ dev = [
 ]
 
 [tool.uv]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"data/manuf.gz" = "src/backend/data/manuf.gz"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/data/manuf.gz",
+    "/README.md",
+    "/pyproject.toml",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -76,6 +94,7 @@ max-nested-blocks = 3
 "src/backend/platforms/unsupported.py" = ["ARG002"]
 "src/backend/transports/icmp.py" = ["S603", "S607"]
 "src/presentation/clipboard.py" = ["S603", "S607"]
+"tools/build_release.py" = ["S603", "S607"]
 
 [tool.mypy]
 # `src` is a namespace package imported as `src.*` (tests, `python -m src.main`).

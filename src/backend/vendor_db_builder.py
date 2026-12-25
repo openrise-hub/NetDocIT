@@ -32,6 +32,9 @@ _MIN_REMOTE_ENTRIES = 1000
 
 
 def bundled_manuf_path() -> Path:
+    packaged = resource_path("src", "backend", "data", "manuf.gz")
+    if packaged.exists():
+        return packaged
     return resource_path("data", "manuf.gz")
 
 
