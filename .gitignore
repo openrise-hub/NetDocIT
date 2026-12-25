@@ -55,4 +55,5 @@ skills-lock.json
 # Hardware Vendor Resolution
 tools/*
 !tools/build_vendors_db.py
+!tools/build_release.py
 data/vendors.json
