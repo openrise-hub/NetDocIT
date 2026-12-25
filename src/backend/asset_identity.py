@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from typing import Any
 
 _MAC_WEIGHT = 0.7
 _VENDOR_WEIGHT = 0.2
 _HOSTNAME_WEIGHT = 0.2
+_MAC_HEX_DIGITS = 12
+_MAC_SEPARATOR_RE = re.compile(r"[:\-.\s]")
+_HEX_RE = re.compile(r"^[0-9a-f]{12}$")
+_UNKNOWN_VENDORS = frozenset({"unknown", "generic", "network device", "detected-live"})
 
 
 def _normalize(value: object) -> str:
@@ -13,15 +18,28 @@ def _normalize(value: object) -> str:
 
 
 def known_mac(value: object) -> str:
-    """Normalized MAC, or ``""`` for the ``"Unknown"`` the sweep reports without an ARP entry."""
+    """Canonical lowercase colon-separated MAC, or ``""`` when missing or ``"Unknown"``."""
     mac = _normalize(value)
-    return "" if mac == "unknown" else mac
+    if not mac or mac == "unknown":
+        return ""
+    hex_only = _MAC_SEPARATOR_RE.sub("", mac)
+    if _HEX_RE.fullmatch(hex_only):
+        return ":".join(hex_only[i : i + 2] for i in range(0, _MAC_HEX_DIGITS, 2))
+    return mac
+
+
+def known_vendor(value: object) -> str:
+    """Normalized vendor name, or ``""`` for placeholder values."""
+    vendor = _normalize(value)
+    return "" if vendor in _UNKNOWN_VENDORS else vendor
 
 
 def _identity_key(candidate: dict[str, Any]) -> str:
-    mac = _normalize(candidate.get("primary_mac") or candidate.get("mac"))
+    mac = known_mac(candidate.get("primary_mac") or candidate.get("mac"))
     vendor = _normalize(candidate.get("primary_vendor") or candidate.get("vendor"))
     hostname = _normalize(candidate.get("primary_hostname") or candidate.get("hostname"))
+    if not mac and not hostname:
+        hostname = _normalize(candidate.get("ip"))
     return f"{mac}|{vendor}|{hostname}"
 
 
@@ -40,8 +58,8 @@ def _match_score(sighting: dict[str, Any], asset: dict[str, Any]) -> float:
     when it knows no name, so with different MACs that "name" is a reassigned address.
     """
     sighting_mac, asset_mac = known_mac(sighting.get("mac")), known_mac(asset.get("primary_mac"))
-    hostname = _normalize(sighting.get("hostname"))
-    vendor = _normalize(sighting.get("vendor"))
+    hostname = _normalize(sighting.get("hostname")) or _normalize(sighting.get("ip"))
+    vendor = known_vendor(sighting.get("vendor"))
 
     same_mac = bool(sighting_mac) and sighting_mac == asset_mac
     different_mac = bool(sighting_mac and asset_mac) and not same_mac
@@ -52,7 +70,7 @@ def _match_score(sighting: dict[str, Any], asset: dict[str, Any]) -> float:
         return 0.0
 
     score = _MAC_WEIGHT if same_mac else 0.0
-    if vendor and vendor == _normalize(asset.get("primary_vendor")):
+    if vendor and vendor == known_vendor(asset.get("primary_vendor")):
         score += _VENDOR_WEIGHT
     if same_hostname:
         score += _HOSTNAME_WEIGHT
@@ -86,16 +104,16 @@ def resolve_canonical_asset(
         }
 
     best_asset = scored[0][1]
-    aliases = []
-    for value in (
-        best_asset.get("primary_mac"),
-        sighting.get("mac"),
-        sighting.get("hostname"),
-        sighting.get("vendor"),
-    ):
-        normalized = _normalize(value)
-        if normalized:
-            aliases.append(str(value))
+    aliases = [
+        str(value)
+        for value, is_valid in (
+            (best_asset.get("primary_mac"), bool(known_mac(best_asset.get("primary_mac")))),
+            (sighting.get("mac"), bool(known_mac(sighting.get("mac")))),
+            (sighting.get("hostname"), bool(_normalize(sighting.get("hostname")))),
+            (sighting.get("vendor"), bool(known_vendor(sighting.get("vendor")))),
+        )
+        if is_valid
+    ]
 
     return {
         "state": "merged",
