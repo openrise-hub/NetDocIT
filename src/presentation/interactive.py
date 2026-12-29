@@ -11,7 +11,7 @@ from rich.live import Live
 from ..backend import platforms
 from .tui import DashboardApp
 
-_SCANNING_KEYS = frozenset({"w", "s", "n", "f", "c", "i", "m", "[", "]"})
+_SCANNING_KEYS = frozenset({"w", "s", "up", "down", "n", "f", "c", "i", "m", "[", "]"})
 _POLL_INTERVAL_SECONDS = 0.05
 _REFRESH_PER_SECOND = 10
 
@@ -23,20 +23,34 @@ class DashboardActions:
     load_logs: Callable[[], Sequence[Sequence[object]]]
 
 
+def _handle_view_key(app: DashboardApp, key: str) -> bool:
+    if app.state == "SCANNING" and key in _SCANNING_KEYS:
+        app.handle_scanning_key(key)
+        return True
+    if app.state == "INVENTORY" and app.handle_inventory_key(key):
+        return True
+    return app.state == "LOGS" and app.handle_logs_key(key)
+
+
 def handle_key(app: DashboardApp, key: str, actions: DashboardActions) -> None:
-    if key == "1" and app.state != "SCANNING":
+    if key == "?":
+        app.toggle_help()
+    elif _handle_view_key(app, key):
+        return
+    elif key == "1" and app.state != "SCANNING":
         app.state = "SCANNING"
         actions.start_scan()
-    elif app.state == "SCANNING" and key in _SCANNING_KEYS:
-        app.handle_scanning_key(key)
     elif key == "2":
         app.show_inventory(actions.load_devices())
-    elif app.state == "INVENTORY" and app.handle_inventory_key(key):
-        return
     elif key == "3":
         app.show_logs(actions.load_logs())
+    elif key == "4":
+        app.show_topology(actions.load_devices())
     elif key == "\x1b":
-        app.state = "MENU"
+        if app.state == "HELP":
+            app.toggle_help()
+        else:
+            app.state = "MENU"
 
 
 def run_dashboard(app: DashboardApp, actions: DashboardActions) -> None:

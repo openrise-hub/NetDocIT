@@ -326,6 +326,13 @@ def _scan_worker(app: DashboardApp, args: argparse.Namespace) -> None:
 
 def _run_interactive(args: argparse.Namespace) -> None:
     app = DashboardApp()
+    app.profile_name = str(args.profile)
+    app.platform_name = platforms.current().name.capitalize()
+    try:
+        app.devices = list(get_devices_sorted_by_ip())
+        app.set_initial_logs(get_logs(_DASHBOARD_LOG_ROWS))
+    except sqlite3.Error:
+        logger.debug("initial dashboard data unavailable", exc_info=True)
     run_dashboard(
         app,
         DashboardActions(
