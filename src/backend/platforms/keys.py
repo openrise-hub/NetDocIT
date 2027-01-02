@@ -20,11 +20,24 @@ def _no_key() -> str | None:
 if sys.platform == "win32":
     import msvcrt
 
+    _WIN_EXTENDED_KEYS: dict[bytes, str] = {
+        b"H": "up",
+        b"P": "down",
+        b"K": "left",
+        b"M": "right",
+        b"I": "[",
+        b"Q": "]",
+    }
+
     def _read_console_key() -> str | None:
         if not msvcrt.kbhit():
             return None
+        first = msvcrt.getch()
+        if first in (b"\x00", b"\xe0"):
+            second = msvcrt.getch()
+            return _WIN_EXTENDED_KEYS.get(second)
         try:
-            return msvcrt.getch().decode("utf-8").lower()
+            return first.decode("utf-8").lower()
         except UnicodeDecodeError:
             return None
 

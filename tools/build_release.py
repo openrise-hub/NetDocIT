@@ -94,6 +94,10 @@ def build_binary(output_dir: Path, *, target: str, binary_name: str | None = Non
             "pyvis.network",
             "--collect-data",
             "pyvis",
+            "--collect-data",
+            "textual",
+            "--collect-submodules",
+            "textual.widgets",
             *pyinstaller_data_args(vendor_db, platform_name=target),
             str(ROOT / "main.py"),
         ]
