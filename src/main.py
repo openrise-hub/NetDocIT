@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import logging
 import sqlite3
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +31,8 @@ from .backend.platforms import SchedulerResult
 from .backend.runtime_paths import runtime_path
 from .backend.vendor_db_builder import update_vendor_database
 from .presentation.exporter import MarkdownGenerator, RunMetadata
-from .presentation.interactive import DashboardActions, run_dashboard
+from .presentation.textual_app import run_textual_dashboard
+from .presentation.textual_models import ScanConfig, ScanEventCallback, ScanLogCallback, TuiServices
 from .presentation.topology import TopologyManager
 from .presentation.tui import DashboardApp
 from .presentation.web.server import start_server
@@ -43,7 +43,6 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_SCHEDULE_TIME = "08:00"
 _LOG_TABLE_ROWS = 50
-_DASHBOARD_LOG_ROWS = 20
 
 
 @dataclass(slots=True)
@@ -307,42 +306,69 @@ def install_scheduler(
 # ---- command handlers ---------------------------------------------------------------
 
 
-def _scan_worker(app: DashboardApp, args: argparse.Namespace) -> None:
-    """Dashboard background scan; failures are reported in the audit log and the UI."""
-    try:
-        discovery = run_discovery(
-            app=app,
-            community=args.community,
-            scan_profile=args.profile,
-            script_timeout_seconds=args.timeout,
-        )
-        run_mapping(discovery)
-        run_reporting()
-    except Exception as exc:
-        logger.debug("dashboard discovery workflow failed", exc_info=True)
-        add_log_entry("ERROR", f"Discovery workflow failed: {exc}", "Scanner")
-        app.add_log(f"[ERROR] Discovery workflow failed: {exc}")
+def _interactive_scan(
+    config: ScanConfig,
+    on_event: ScanEventCallback,
+    on_log: ScanLogCallback,
+) -> JsonDict:
+    _safe_log("INFO", f"Starting interactive discovery ({config.profile})")
+    discovery = discover_all(
+        community_override=config.community,
+        log_fn=on_log,
+        progress_fn=on_event,
+        scan_profile=config.profile,
+        script_timeout_seconds=config.timeout_seconds,
+    )
+    ingest_live_data(discovery)
+    topology = TopologyManager()
+    topology.build_from_discovery(discovery)
+    topology.save_html_map(str(runtime_path("topology.html")))
+    device_count = _write_reports(discovery, len(discovery["subnets"]), with_run_metadata=True)
+    _safe_log("INFO", f"Discovery finished. Found {device_count} devices.")
+    return discovery
+
+
+def _interactive_export_reports() -> int:
+    discovery = _stored_discovery()
+    return _write_reports(discovery, len(discovery["subnets"]), with_run_metadata=False)
+
+
+def _interactive_build_topology() -> str:
+    target = str(runtime_path("topology.html"))
+    topology = TopologyManager()
+    topology.build_from_discovery(_stored_discovery())
+    topology.save_html_map(target)
+    return target
+
+
+def _interactive_update_vendors(args: argparse.Namespace) -> str:
+    _, entry_count, source_name = update_vendor_database(
+        source=args.source,
+        output_path=Path(args.output) if args.output else None,
+    )
+    return f"Updated {entry_count} OUI entries ({source_name})."
 
 
 def _run_interactive(args: argparse.Namespace) -> None:
-    app = DashboardApp()
-    app.profile_name = str(args.profile)
-    app.platform_name = platforms.current().name.capitalize()
-    try:
-        app.devices = list(get_devices_sorted_by_ip())
-        app.set_initial_logs(get_logs(_DASHBOARD_LOG_ROWS))
-    except sqlite3.Error:
-        logger.debug("initial dashboard data unavailable", exc_info=True)
-    run_dashboard(
-        app,
-        DashboardActions(
-            start_scan=lambda: threading.Thread(
-                target=_scan_worker, args=(app, args), daemon=True
-            ).start(),
-            load_devices=get_devices_sorted_by_ip,
-            load_logs=lambda: get_logs(_DASHBOARD_LOG_ROWS),
+    services = TuiServices(
+        load_devices=get_devices_sorted_by_ip,
+        load_logs=lambda: get_logs(_LOG_TABLE_ROWS),
+        load_subnets=get_all_subnets,
+        load_interfaces=get_all_interfaces,
+        load_routes=get_all_routes,
+        run_scan=_interactive_scan,
+        export_reports=_interactive_export_reports,
+        build_topology=_interactive_build_topology,
+        update_vendors=lambda: _interactive_update_vendors(args),
+        clear_logs=clear_logs,
+        platform_name=platforms.current().name.capitalize(),
+        initial_config=ScanConfig(
+            profile=str(args.profile),
+            timeout_seconds=args.timeout,
+            community=args.community,
         ),
     )
+    run_textual_dashboard(services)
 
 
 def _run_scan(args: argparse.Namespace) -> None:
